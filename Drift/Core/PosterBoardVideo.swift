@@ -868,12 +868,6 @@ enum PosterBoardVideo {
         log("  → live photo: \(plan.name) → portrait-layer_settling-video.MOV "
             + "(\(ByteCountFormatter.string(fromByteCount: fileSize(settling), countStyle: .file)))")
 
-        // The .aar is a container of exactly two members: the descriptor's
-        // contents.plist and the video.
-        try wrapInAAR(contentsPlist: PosterBoardResources.livePhotoContentsPlist,
-                      video: settling,
-                      output: segmentation.appendingPathComponent("segmentation.data.aar"))
-
         guard let thumbnail = plan.thumbnail else {
             throw DriftError("实况照片壁纸需要一帧定格图（.heic）。"
                 + "在「视频」标签页选一帧，或者打开循环。")
@@ -885,6 +879,27 @@ enum PosterBoardVideo {
         // `heicThumbnailBytes`).
         let thumbBytes = try heicThumbnailBytes(thumbnail)
         log("  → live photo: thumbnail written as HEIC (\(thumbBytes.count) bytes)")
+
+        // The .aar is a container of exactly two members: the descriptor's
+        // contents.plist and the video. That plist carries its own
+        // layouts — three of them, computed by the Photos analysis for
+        // the template's 3024×4032 reference photo — and they are what
+        // the Photos poster provider renders by: rewriting the layer
+        // stack's Contents.json for the still (build 9) changed
+        // nothing on screen (field case 2026-11-29, Grace's phone: the
+        // rewritten descriptor displayed pixel-identically to the
+        // unrewritten one). Rewrite the segmentation layouts for the
+        // actual still the same way (see
+        // `rewriteLivePhotoSegmentationLayout`).
+        var aarPlist = PosterBoardResources.livePhotoContentsPlist
+        if let still = imagePixelSize(of: thumbBytes) {
+            aarPlist = rewriteLivePhotoSegmentationLayout(
+                aarPlist, stillWidth: still.width, stillHeight: still.height, log: log)
+        }
+        try wrapInAAR(contentsPlist: aarPlist,
+                      video: settling,
+                      output: segmentation.appendingPathComponent("segmentation.data.aar"))
+
         let slots = ["input.segmentation/asset.resource/Adjusted.HEIC",
                      "input.segmentation/asset.resource/proxy.heic",
                      "output.layerStack/portrait-layer_background.HEIC"]
@@ -985,6 +1000,76 @@ enum PosterBoardVideo {
             return
         }
         log("  → live photo: layer layout rewritten for the \(stillWidth)×\(stillHeight) still (full frame)")
+    }
+
+    /// Rewrite the layouts inside the segmentation package's
+    /// contents.plist (the `.aar` member) for the actual still.
+    /// The plist ships with three portrait layouts — `layout`,
+    /// `settlingEffectLayout`, `headroomLayout` — computed by the
+    /// Photos analysis pipeline for the template's 3024×4032
+    /// reference photo, and the Photos poster provider renders the
+    /// still by them; the layer stack's Contents.json is not the
+    /// deciding file (build 9 rewrote it and the lock screen did
+    /// not change by a single pixel). Each layout gets the same
+    /// treatment as the layer stack: image size and both frames
+    /// become the whole still, the parallax padding goes to zero,
+    /// and the clock-area rect is scaled from that layout's own
+    /// reference size. Analysis results (scores, regions, colours)
+    /// and the normalized `layoutConfiguration` are left alone. A
+    /// plist that will not parse, or in which no layout is
+    /// recognised, is returned unchanged — the shipped layouts
+    /// beat a failed decode.
+    private static func rewriteLivePhotoSegmentationLayout(
+        _ data: Data, stillWidth: Int, stillHeight: Int,
+        log: @escaping @Sendable (String) -> Void
+    ) -> Data {
+        var format = PropertyListSerialization.PropertyListFormat.xml
+        guard let object = try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: &format),
+              var root = object as? [String: Any]
+        else {
+            log("  → live photo: segmentation layout left as shipped (contents.plist not recognised)")
+            return data
+        }
+        let w = Double(stillWidth), h = Double(stillHeight)
+        func frame(_ x: Double, _ y: Double, _ width: Double, _ height: Double)
+            -> [String: Any] {
+            ["X": x, "Y": y, "Width": width, "Height": height]
+        }
+        var rewritten = 0
+        for key in ["layout", "settlingEffectLayout", "headroomLayout"] {
+            guard var layout = root[key] as? [String: Any],
+                  var portrait = layout["portrait"] as? [String: Any],
+                  let imageSize = portrait["imageSize"] as? [String: Any],
+                  let refWidth = (imageSize["Width"] as? NSNumber)?.doubleValue,
+                  let refHeight = (imageSize["Height"] as? NSNumber)?.doubleValue,
+                  refWidth > 0, refHeight > 0
+            else { continue }
+            portrait["imageSize"] = ["Width": w, "Height": h]
+            portrait["visibleFrame"] = frame(0, 0, w, h)
+            portrait["inactiveFrame"] = frame(0, 0, w, h)
+            portrait["parallaxPadding"] = ["Width": 0.0, "Height": 0.0]
+            if let time = portrait["timeFrame"] as? [String: Any],
+               let tx = (time["X"] as? NSNumber)?.doubleValue,
+               let ty = (time["Y"] as? NSNumber)?.doubleValue,
+               let tw = (time["Width"] as? NSNumber)?.doubleValue,
+               let th = (time["Height"] as? NSNumber)?.doubleValue {
+                portrait["timeFrame"] = frame(tx * w / refWidth, ty * h / refHeight,
+                                              tw * w / refWidth, th * h / refHeight)
+            }
+            layout["portrait"] = portrait
+            root[key] = layout
+            rewritten += 1
+        }
+        guard rewritten > 0,
+              let out = try? PropertyListSerialization.data(
+                fromPropertyList: root, format: format, options: 0)
+        else {
+            log("  → live photo: segmentation layout left as shipped (contents.plist not recognised)")
+            return data
+        }
+        log("  → live photo: segmentation layout rewritten for the \(stillWidth)×\(stillHeight) still (full frame)")
+        return out
     }
 
     /// The still image for a live-photo product, as real HEIC
