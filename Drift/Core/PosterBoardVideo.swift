@@ -254,7 +254,9 @@ enum PosterBoardVideo {
                                                             with: screenClass)
             var newData = data
             if relative.hasSuffix("/index.xml") {
-                newData = try rewriteIndex(data, metrics: metrics)
+                // Fix C (Grace, 2026-11-29): every plane's index is
+                // the minimal pack form — see `minimalIndexXML`.
+                newData = Data(Self.minimalIndexXML.utf8)
             } else if relative.hasSuffix("/main.caml") {
                 newData = try rewriteRootCAML(data, metrics: metrics)
             } else if relative == "versions/1/com.apple.posterkit.provider.instance.renderingConfiguration.plist" {
@@ -275,17 +277,41 @@ enum PosterBoardVideo {
         }
     }
 
-    private static func rewriteIndex(_ data: Data,
-                                     metrics: PosterBoardScreenMetrics) throws -> Data {
-        guard var text = String(data: data, encoding: .utf8) else {
-            throw DriftError("视频描述符的 index.xml 读不出来。")
-        }
-        text = text.replacingOccurrences(of: "<real>390</real>",
-                                         with: "<real>\(metrics.width)</real>")
-        text = text.replacingOccurrences(of: "<real>844</real>",
-                                         with: "<real>\(metrics.height)</real>")
-        return Data(text.utf8)
-    }
+    /// The only `index.xml` a video product carries (fix C,
+    /// Grace, 2026-11-29): the minimal form real CAPlayground
+    /// packs ship — a root document and nothing else. The full
+    /// form this replaces declared the document's size in points
+    /// (`documentWidth`/`documentHeight` and the rest of the
+    /// authoring key set). On iPad the lock screen rendered the
+    /// video at ≈2.1–2.3× the preview's cover — the display's
+    /// scale factor — and neither fix A (the index's
+    /// `scalesToFitInPlayer` flag off) nor fix B (point-sized
+    /// layers in `main.caml`) changed it, which puts the scaling
+    /// at the document level, above both. The declared point
+    /// size is the last structural difference from a pack: the
+    /// player is suspected of fitting the declared points
+    /// document (1180×820) into its pixel-sized view
+    /// (2360×1640) and scaling the whole document by the ratio.
+    /// A pack declares no size at all, so there is nothing to
+    /// fit. All three planes of the descriptor carry this same
+    /// form (the skeleton writes it, `writeCAML` rewrites the
+    /// chosen plane with it), so the planes stay consistent
+    /// with each other. Stored-product size checks read
+    /// `documentWidth`/`documentHeight` from these files; a
+    /// product made after this change declares none and is
+    /// simply not size-checked (it is built for the running
+    /// device by construction), while older products keep
+    /// their declarations and are still caught.
+    private static let minimalIndexXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>rootDocument</key>
+          <string>main.caml</string>
+        </dict>
+        </plist>
+        """
 
     private static func rewriteRootCAML(_ data: Data,
                                         metrics: PosterBoardScreenMetrics) throws -> Data {
@@ -561,24 +587,14 @@ enum PosterBoardVideo {
         log("  → main.caml: frame layer in points "
             + "\(Self.camlNumber(layerWidth))×\(Self.camlNumber(layerHeight)) "
             + "(fix B: no pixel transform layer)")
-        // The generated index declares `scalesToFitInPlayer` on, which
-        // lets the player rescale the whole document to fit its view.
-        // On iPad that fit comes out at the display's scale factor (the
-        // field case measured ≈2.03× on a @2x iPad Air): the lock screen
-        // shows the video zoomed well past the preview's cover, while
-        // packs — whose index.xml declares no fit at all — and the
-        // reference's own iPad video skeleton (fit off, pixel units)
-        // display correctly. Turn the fit off for the video layer so
-        // the document renders at its declared size; the template
-        // itself stays untouched (it is generated from the reference),
-        // so the deviation lives here where the reason is written down.
-        let indexText = PosterBoardTemplates.camlIndex(
-            docWidth: docWidth, docHeight: docHeight, layerName: layerName)
-            .replacingOccurrences(of: "<key>scalesToFitInPlayer</key>\n\t<true/>",
-                                  with: "<key>scalesToFitInPlayer</key>\n\t<false/>")
-        try indexText.write(to: caDirectory.appendingPathComponent("index.xml"),
-                            atomically: true, encoding: .utf8)
-        log("  → index.xml: scalesToFitInPlayer off (iPad zoom fix attempt)")
+        // Fix C: the chosen plane's index is the same minimal
+        // form the skeleton wrote into the other two planes —
+        // see `minimalIndexXML` for why the declared document
+        // size had to go.
+        try Self.minimalIndexXML.write(
+            to: caDirectory.appendingPathComponent("index.xml"),
+            atomically: true, encoding: .utf8)
+        log("  → index.xml: minimal, rootDocument only (fix C)")
         log("  → \(written) frame(s), \(frameWidth)×\(frameHeight) frames in a \(docWidth)×\(docHeight) "
             + "document, layer \(layerName) at scale \(String(format: "%.4f", layerScale)), "
             + "\(String(format: "%.2f", fps)) fps, "
