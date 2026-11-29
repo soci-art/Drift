@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import UIKit
 import VideoToolbox
 
@@ -879,8 +880,11 @@ enum PosterBoardVideo {
         }
         // The reference writes the picked bytes over all three slots without
         // looking at what they are; the descriptor's assets are HEIC, so the
-        // picker asks for HEIC.
-        let thumbBytes = try Data(contentsOf: thumbnail, options: .mappedIfSafe)
+        // picker asks for HEIC. Drift's own freeze-frame picker saves a PNG,
+        // though — those bytes have to be re-encoded first (see
+        // `heicThumbnailBytes`).
+        let thumbBytes = try heicThumbnailBytes(thumbnail)
+        log("  → live photo: thumbnail written as HEIC (\(thumbBytes.count) bytes)")
         let slots = ["input.segmentation/asset.resource/Adjusted.HEIC",
                      "input.segmentation/asset.resource/proxy.heic",
                      "output.layerStack/portrait-layer_background.HEIC"]
@@ -890,6 +894,45 @@ enum PosterBoardVideo {
                                                     withIntermediateDirectories: true)
             try thumbBytes.write(to: destination)
         }
+    }
+
+    /// The still image for a live-photo product, as real HEIC
+    /// bytes. The descriptor's three still slots are HEIC files,
+    /// but the video page's freeze-frame picker saves a PNG;
+    /// writing the PNG bytes into a `.HEIC` slot leaves the
+    /// system's Photos poster provider with a background it
+    /// cannot decode — field case 2026-11-29 (Grace's own
+    /// phone, nightly build 6): the descriptor enrolled and
+    /// verified in the store, yet the lock screen showed black
+    /// and the wallpaper editor refused to save the wallpaper
+    /// at all. A file that already is HEIC passes through
+    /// untouched; anything else is decoded and re-encoded.
+    private static func heicThumbnailBytes(_ thumbnail: URL) throws -> Data {
+        let raw = try Data(contentsOf: thumbnail, options: .mappedIfSafe)
+        // ISO-BMFF brand box: "ftyp" at offset 4, the brand at
+        // offset 8; these brands are the HEIC family.
+        if raw.count > 12, raw[4..<8] == Data("ftyp".utf8) {
+            let brand = String(bytes: raw[8..<12], encoding: .ascii) ?? ""
+            if ["heic", "heix", "hevc", "hevx", "mif1", "mif2", "msf1"].contains(brand) {
+                return raw
+            }
+        }
+        guard let source = CGImageSourceCreateWithData(raw as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw DriftError("定格图读不出来，换一帧试试。")
+        }
+        let encoded = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            encoded, "public.heic" as CFString, 1, nil) else {
+            throw DriftError("定格图转不成 HEIC，换一帧试试。")
+        }
+        CGImageDestinationAddImage(
+            destination, image,
+            [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw DriftError("定格图转不成 HEIC，换一帧试试。")
+        }
+        return encoded as Data
     }
 
     // MARK: - `.aar`
