@@ -1010,7 +1010,12 @@ enum PosterBoardVideo {
     /// reference photo, and the Photos poster provider renders the
     /// still by them; the layer stack's Contents.json is not the
     /// deciding file (build 9 rewrote it and the lock screen did
-    /// not change by a single pixel). Each layout gets the same
+    /// not change by a single pixel). The settling effect's bounds
+    /// — a normalized rect the template insets by about 5% on
+    /// every side — are set to the whole frame as well: with the
+    /// still at full frame, the inset left a hairline seam around
+    /// the playing video (field case 2026-11-29, Grace's phone).
+    /// Each layout gets the same
     /// treatment as the layer stack: image size and both frames
     /// become the whole still, the parallax padding goes to zero,
     /// and the clock-area rect is scaled from that layout's own
@@ -1059,6 +1064,10 @@ enum PosterBoardVideo {
             }
             layout["portrait"] = portrait
             root[key] = layout
+            rewritten += 1
+        }
+        if root["settlingEffectBounds"] is [String: Any] {
+            root["settlingEffectBounds"] = frame(0, 0, 1, 1)
             rewritten += 1
         }
         guard rewritten > 0,
