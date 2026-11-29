@@ -666,7 +666,10 @@ enum PosterBoardImports {
     /// descriptor's `logicalScreenClass` and each layer document's
     /// own declared size. A pack carrying a variant for this device
     /// passes — any one canvas within the flash gate's tolerance of
-    /// the running screen is enough. A readable pack that declares
+    /// the running screen is enough. On a phone, any phone-sized
+    /// canvas passes as well (Grace, 2026-11-29: iPhone models
+    /// differ by a size step and their packs interchange; iPad
+    /// keeps the strict match). A readable pack that declares
     /// nothing is measured by the size the converter itself assumes
     /// for it (390×844); a file that is not an archive at all is left
     /// to the validator's own error.
@@ -699,6 +702,18 @@ enum PosterBoardImports {
             abs($0.width - current.width) <= toleranceW
                 && abs($0.height - current.height) <= toleranceH
         }) { return }
+        // Phone packs pass on any phone (Grace, 2026-11-29): iPhone
+        // canvases differ by a model step (a 390×844 pack against
+        // a 440×956 phone), and a cover-style pack survives that.
+        // The strict match stays for iPad, where a phone canvas
+        // was the original field failure, and for pad canvases
+        // arriving on a phone. A canvas counts as a phone canvas
+        // when its short side stays under 600 points — every
+        // iPhone is at most 440 wide, every iPad at least 744.
+        if PosterBoardVideo.deviceScreenMetrics().idiom == "iphone",
+           candidates.contains(where: { min($0.width, $0.height) < 600 }) {
+            return
+        }
         let first = candidates[0]
         let message = "「\(name)」是按 \(first.width)×\(first.height) 的屏幕做的，"
             + "这台机器是 \(current.width)×\(current.height)，尺寸对不上，"
