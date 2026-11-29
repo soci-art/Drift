@@ -894,6 +894,97 @@ enum PosterBoardVideo {
                                                     withIntermediateDirectories: true)
             try thumbBytes.write(to: destination)
         }
+
+        // The template's layer layout (Contents.json) was authored
+        // for the reference's own 1320×2868 still: its visible
+        // window shows only the middle of the image, so any other
+        // still lands zoomed and off-centre (field case
+        // 2026-11-29, Grace's phone: the picked frame showed at
+        // roughly 1.5×, cropped on every side). Grace's standing
+        // rule is that the picked frame is what the lock screen
+        // shows, so the layout is rewritten for the actual still
+        // (see `rewriteLivePhotoLayout`).
+        if let still = imagePixelSize(of: thumbBytes) {
+            rewriteLivePhotoLayout(
+                at: layerStack.appendingPathComponent("Contents.json"),
+                stillWidth: still.width, stillHeight: still.height, log: log)
+        }
+    }
+
+    /// Pixel dimensions of an image's first frame, read from its
+    /// properties — no decode.
+    private static func imagePixelSize(of data: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                as? [String: Any],
+              let width = props[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = props[kCGImagePropertyPixelHeight as String] as? Int,
+              width > 0, height > 0 else { return nil }
+        return (width, height)
+    }
+
+    /// Rewrite a live-photo descriptor's layer layout
+    /// (`output.layerStack/Contents.json`) so the picked still
+    /// displays in full: the background and settling-video
+    /// layers and the visible window all become the whole frame
+    /// at the still's real size, the parallax padding goes to
+    /// zero (there is no overscan left to parallax into), and
+    /// the clock-area rect is scaled from the template's
+    /// reference size into the same relative place. A file that
+    /// will not parse keeps the template's layout — a shipped
+    /// descriptor with the old framing beats a failed decode.
+    private static func rewriteLivePhotoLayout(
+        at url: URL, stillWidth: Int, stillHeight: Int,
+        log: @escaping @Sendable (String) -> Void
+    ) {
+        guard let data = try? Data(contentsOf: url),
+              var root = (try? JSONSerialization.jsonObject(with: data))
+                as? [String: Any],
+              var properties = root["properties"] as? [String: Any],
+              var portrait = properties["portraitLayout"] as? [String: Any],
+              let imageSize = portrait["imageSize"] as? [String: Any],
+              let refWidth = (imageSize["Width"] as? NSNumber)?.doubleValue,
+              let refHeight = (imageSize["Height"] as? NSNumber)?.doubleValue,
+              refWidth > 0, refHeight > 0,
+              var layers = root["layers"] as? [[String: Any]]
+        else {
+            log("  → live photo: layer layout left as shipped (Contents.json not recognised)")
+            return
+        }
+        let w = Double(stillWidth), h = Double(stillHeight)
+        func frame(_ x: Double, _ y: Double, _ width: Double, _ height: Double)
+            -> [String: Any] {
+            ["X": x, "Y": y, "Width": width, "Height": height]
+        }
+        for index in layers.indices {
+            let name = layers[index]["filename"] as? String ?? ""
+            if name.hasSuffix(".HEIC") || name.hasSuffix(".MOV") {
+                layers[index]["frame"] = frame(0, 0, w, h)
+            }
+        }
+        root["layers"] = layers
+        portrait["imageSize"] = ["Width": w, "Height": h]
+        portrait["visibleFrame"] = frame(0, 0, w, h)
+        portrait["inactiveFrame"] = frame(0, 0, w, h)
+        portrait["parallaxPadding"] = ["Width": 0.0, "Height": 0.0]
+        if let time = portrait["timeFrame"] as? [String: Any],
+           let tx = (time["X"] as? NSNumber)?.doubleValue,
+           let ty = (time["Y"] as? NSNumber)?.doubleValue,
+           let tw = (time["Width"] as? NSNumber)?.doubleValue,
+           let th = (time["Height"] as? NSNumber)?.doubleValue {
+            portrait["timeFrame"] = frame(tx * w / refWidth, ty * h / refHeight,
+                                          tw * w / refWidth, th * h / refHeight)
+        }
+        properties["portraitLayout"] = portrait
+        root["properties"] = properties
+        guard let out = try? JSONSerialization.data(
+            withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+              (try? out.write(to: url, options: .atomic)) != nil
+        else {
+            log("  → live photo: layer layout left as shipped (Contents.json rewrite failed)")
+            return
+        }
+        log("  → live photo: layer layout rewritten for the \(stillWidth)×\(stillHeight) still (full frame)")
     }
 
     /// The still image for a live-photo product, as real HEIC
