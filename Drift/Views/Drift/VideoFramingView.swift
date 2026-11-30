@@ -28,7 +28,7 @@ struct VideoFramingView: View {
     /// The screen the box is shaped by — the same numbers the
     /// descriptor skeleton and caml write. Carried into the framing
     /// so a decode after a rotation still uses this ruler.
-    private let metrics: PosterBoardScreenMetrics = PosterBoardVideo.deviceScreenMetrics()
+    @State private var metrics: PosterBoardScreenMetrics = PosterBoardVideo.deviceScreenMetrics()
     private var docW: Int { metrics.width }
     private var docH: Int { metrics.height }
     private var screenScale: Double { Double(metrics.scale) }
@@ -51,6 +51,26 @@ struct VideoFramingView: View {
     private func leave() {
         leaving = true
         DispatchQueue.main.async { dismiss() }
+    }
+
+    /// Follow the device's current orientation. The box, the preview and the
+    /// decode must all use one ruler; when the screen turns, the document's
+    /// width and height swap, so the committed offsets swap with them and the
+    /// scale (dimensionless) stays. Without this the box would keep the
+    /// orientation it was opened in and the decode would inherit it.
+    private func synchronizeRuler() {
+        let current = PosterBoardVideo.deviceScreenMetrics()
+        guard current.width != metrics.width || current.height != metrics.height else { return }
+        let moved = PosterBoardFraming(scale: scale,
+                                       offsetX: offsetDoc.width,
+                                       offsetY: offsetDoc.height,
+                                       document: metrics)
+            .reoriented(to: current)
+        scale = moved.scale
+        offsetDoc = CGSize(width: moved.offsetX, height: moved.offsetY)
+        metrics = current
+        offsetDoc = clamped(offsetDoc, scale: scale)
+        AppLog.info("调整画面跟随屏幕方向：现在按 \(current.width)×\(current.height) 出框")
     }
 
     init(videoURL: URL,
@@ -154,6 +174,7 @@ struct VideoFramingView: View {
                                 + "\(String(format: "%.1f", offsetDoc.height)))")
                         })
             }
+            .onChange(of: geo.size) { _, _ in synchronizeRuler() }
             VStack {
                 HStack {
                     Button("取消") {
