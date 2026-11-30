@@ -18,6 +18,11 @@ struct PosterBoardManagerView: View {
     @State private var sourceLabel: String = ""
     @State private var loadError: String?
     @State private var loading = false
+    /// 只读诊断进行中（2026-11-30 个案）：和读取分开，避免按钮互相挡。
+    @State private var diagnosing = false
+    @State private var repairing = false
+    @State private var confirmRepair = false
+    @State private var repairCount = 0
     @State private var selected: Set<String> = []
     @State private var deleting = false
     @State private var confirmDelete = false
@@ -111,6 +116,20 @@ struct PosterBoardManagerView: View {
                     Label(loading ? "正在读取…" : "重新读取", systemImage: "arrow.clockwise")
                 }
                 .disabled(loading)
+                Button {
+                    Task { await runDiagnostic() }
+                } label: {
+                    Label(diagnosing ? "正在诊断…" : "诊断商店（只读）", systemImage: "stethoscope")
+                }
+                .disabled(diagnosing || loading)
+                if kernelAvailable {
+                    Button {
+                        Task { await runRepair(dryRun: true) }
+                    } label: {
+                        Label(repairing ? "正在检查登记…" : "修复异常登记", systemImage: "bandage")
+                    }
+                    .disabled(repairing || loading)
+                }
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
@@ -143,6 +162,15 @@ struct PosterBoardManagerView: View {
                           actions: [
                             DriftSheetAction("删除", destructive: true) {
                                 Task { await deleteSelected() }
+                            },
+                          ])
+        .driftActionSheet(isPresented: $confirmRepair, title: "清理这些非法登记？",
+                          message: "将删除 \(repairCount) 个非 UUID 标识在 poster / posterRoleMembership / "
+                            + "posterAttributes 里的行。只动这些标识，正常壁纸一行不碰；"
+                            + "删除在同一个事务里，失败会整体回滚。",
+                          actions: [
+                            DriftSheetAction("清理", destructive: true) {
+                                Task { await runRepair(dryRun: false) }
                             },
                           ])
         .alert(item: $notice) { item in
@@ -289,6 +317,37 @@ struct PosterBoardManagerView: View {
             }
         }
         selected = selected.intersection(Set(entries.map(\.id)))
+    }
+
+    /// 只读取证：商店树 + 布局 + 库内计数。不写文件、不改行。
+    private func runDiagnostic() async {
+        guard !diagnosing else { return }
+        diagnosing = true
+        defer { diagnosing = false }
+        let outcome = await PosterBoardManagement.diagnoseKernelStore { line in
+            DriftEngine.shared.log(line)
+        }
+        notice = ManagerNotice(title: outcome.title,
+                               message: outcome.message,
+                               offersRefresh: false)
+    }
+
+    /// 「修复异常登记」：先演练一次报数，确认后才真删。
+    private func runRepair(dryRun: Bool) async {
+        guard !repairing else { return }
+        repairing = true
+        defer { repairing = false }
+        let outcome = await PosterBoardManagement.repairKernelStore(dryRun: dryRun) { line in
+            DriftEngine.shared.log(line)
+        }
+        if dryRun, outcome.removed > 0 {
+            repairCount = outcome.removed
+            confirmRepair = true
+            return
+        }
+        notice = ManagerNotice(title: outcome.title,
+                               message: outcome.message,
+                               offersRefresh: false)
     }
 
     private func deleteSelected() async {
