@@ -595,10 +595,15 @@ final class DriftSession: ObservableObject {
             errorText = nil
             switch mode {
             case .worseQuery:
-                let opened = await MainActor.run { PosterBoardLaunch.open() }
-                let hint = opened
-                    ? "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
-                    : "请打开锁定屏幕壁纸选择器来刷新 PosterBoard；如果壁纸未出现，请在应用切换器里上滑结束 PosterBoard 后重试。"
+                let launch = await PosterBoardLaunch.bringToFront()
+                let hint: String
+                if launch.opened && !launch.viaSettingsOnly {
+                    hint = "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
+                } else if launch.viaSettingsOnly {
+                    hint = "已打开「设置 → 墙纸」。回到桌面后，在应用切换器里上滑结束 PosterBoard，再检查锁定屏幕壁纸选择器。"
+                } else {
+                    hint = "系统没有让 App 直接打开 PosterBoard。请打开「设置 → 墙纸」再返回，或点下面的「注销」让壁纸生效。"
+                }
                 if let effect {
                     return (true, "\(effect.headline)。\(hint)", effect)
                 }
@@ -883,8 +888,8 @@ final class DriftSession: ObservableObject {
             // record so both land in this run's record and log slice; the
             // record also carries the channel's effect line like every
             // other channel's records do.
-            let opened = await MainActor.run { PosterBoardLaunch.open() }
-            DriftEngine.shared.log("[内核直刷] 打开 PosterBoard：\(opened ? "已打开" : "未能打开")")
+            let launch = await PosterBoardLaunch.bringToFront()
+            DriftEngine.shared.log("[内核直刷] 打开 PosterBoard：\(launch.detail)")
             ApplyHistory.record(
                 mode: "内核直刷",
                 success: true,
@@ -899,9 +904,14 @@ final class DriftSession: ObservableObject {
                 packFiles: selection.tendies.map { $0.url.lastPathComponent },
                 logSliceText: RunLog.shared.recordSnapshot()
             )
-            let refreshHint = opened
-                ? "已打开 PosterBoard，请在应用切换器里上滑结束它，它重新打开后就会读到新壁纸。"
-                : "请打开锁定屏幕壁纸选择器刷新 PosterBoard，再从应用切换器上滑结束它。"
+            let refreshHint: String
+            if launch.opened && !launch.viaSettingsOnly {
+                refreshHint = "已打开 PosterBoard，请在应用切换器里上滑结束它，它重新打开后就会读到新壁纸。"
+            } else if launch.viaSettingsOnly {
+                refreshHint = "已打开「设置 → 墙纸」。回到桌面后，在应用切换器里上滑结束 PosterBoard，它重新打开后就会读到新壁纸。"
+            } else {
+                refreshHint = "系统没有让 App 直接打开 PosterBoard。请打开「设置 → 墙纸」再返回，或点下面的「注销」让壁纸生效。"
+            }
             let skipNote = skippedPacks.isEmpty ? "" : "另有 \(skippedPacks.count) 个包已在商店里，本轮跳过：\(skippedPacks.joined(separator: "、"))。"
             return (true, "内核直刷已写入 \(outcome.installedCount) 个描述符，写后核验：\(verification.summary)。\(skipNote)\(refreshHint) 也可以使用下方「注销」方式生效。")
         } catch {
