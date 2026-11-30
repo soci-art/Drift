@@ -26,6 +26,8 @@ struct PosterBoardManagerView: View {
     @State private var cleaning = false
     @State private var confirmClean = false
     @State private var cleanCount = 0
+    /// 商店自洽状态（登记/目录/失效/未登记），内核通道下显示在列表下面。
+    @State private var healthLine: String?
     @State private var selected: Set<String> = []
     @State private var deleting = false
     @State private var confirmDelete = false
@@ -108,6 +110,14 @@ struct PosterBoardManagerView: View {
             } else {
                 ForEach(entries) { entry in
                     row(entry)
+                }
+            }
+
+            if let healthLine {
+                Section {
+                    Text(healthLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -327,6 +337,12 @@ struct PosterBoardManagerView: View {
         entries = result.entries
         receipts = PosterBoardLocalReceipts.load()
         sourceLabel = result.source
+        healthLine = nil
+        if result.source == "内核" {
+            healthLine = await PosterBoardManagement.kernelHealth { line in
+                DriftEngine.shared.log(line)
+            }
+        }
         loadError = result.reason
         if let reason = result.reason {
             if reason.hasPrefix("这次没找到壁纸商店") {

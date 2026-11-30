@@ -516,15 +516,38 @@ enum KernelDirectWriter {
         let manager = FileManager.default
         var entries: [StoreEntry] = []
 
+        // 三态计数：可读 / 不存在 / 读不到。「读不到」必须是独立的失败，
+        // 不能再和「空了」压成同一个 0——2026-11-30 那次就是这样连扫 36 次
+        // 全报 0、日志里一行错都没有。
+        var channelsReadable = 0
+        var channelsMissing = 0
+        var channelsUnreadable = 0
+
         for generation in generationDirectories(in: normalizedStorePath) {
             let extensionsPath = normalizedStorePath + "/\(generation)/Extensions"
-            guard let providers = try? manager.contentsOfDirectory(atPath: extensionsPath) else {
+            let providers: [String]
+            do {
+                providers = try manager.contentsOfDirectory(atPath: extensionsPath)
+            } catch {
+                log("[内核管理] 商店扫描：\(extensionsPath) 读不到（\(error.localizedDescription)）")
+                channelsUnreadable += 1
                 continue
             }
             for provider in providers where PosterBoard.managedProviders.contains(provider) {
                 for channel in storeChannels {
                     let channelPath = extensionsPath + "/\(provider)/\(channel)"
-                    guard let uuids = try? manager.contentsOfDirectory(atPath: channelPath) else {
+                    var isDir: ObjCBool = false
+                    guard manager.fileExists(atPath: channelPath, isDirectory: &isDir) else {
+                        channelsMissing += 1
+                        continue
+                    }
+                    let uuids: [String]
+                    do {
+                        uuids = try manager.contentsOfDirectory(atPath: channelPath)
+                        channelsReadable += 1
+                    } catch {
+                        log("[内核管理] 商店扫描：\(channelPath) 读不到（\(error.localizedDescription)）")
+                        channelsUnreadable += 1
                         continue
                     }
                     for uuid in uuids {
@@ -563,7 +586,12 @@ enum KernelDirectWriter {
 
         let configurations = entries.filter { $0.channel == "configurations" }.count
         let descriptors = entries.count - configurations
-        log("[内核管理] 商店扫描：\(entries.count) 个条目（configurations \(configurations)，descriptors \(descriptors)）。")
+        log("[内核管理] 商店扫描：\(entries.count) 个条目（configurations \(configurations)，descriptors \(descriptors)；"
+            + "通道 可读 \(channelsReadable)、不存在 \(channelsMissing)、读不到 \(channelsUnreadable)）。")
+        if entries.isEmpty && channelsUnreadable > 0 {
+            log("[内核管理] 商店扫描：有 \(channelsUnreadable) 条通道读不到，这次的 0 不代表商店是空的——"
+                + "失败路径见上面几行。")
+        }
         return entries
     }
 
