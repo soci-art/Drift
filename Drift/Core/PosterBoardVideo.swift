@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import UIKit
 import VideoToolbox
 
@@ -180,15 +181,10 @@ enum PosterBoardVideo {
             // so an update does not make every old decoded video unflashable.
             let storedSizes = Self.productDocumentSizes(at: preGenerated)
             if !storedSizes.isEmpty {
-                let toleranceW = max(8, current.width / 10)
-                let toleranceH = max(8, current.height / 10)
-                for stored in storedSizes {
-                    if abs(stored.width - current.width) > toleranceW
-                        || abs(stored.height - current.height) > toleranceH {
-                        throw DriftError("这个已解码的视频有一层是按 \(stored.width)×\(stored.height) 生成的，"
-                            + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
-                            + "否则锁屏会把画面缩放裁切。")
-                    }
+                for stored in storedSizes where !Self.sizeMatches(stored, current) {
+                    throw DriftError("这个已解码的视频有一层是按 \(stored.width)×\(stored.height) 生成的，"
+                        + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
+                        + "否则锁屏会把画面缩放裁切。")
                 }
                 if storedSizes.contains(where: {
                     $0.width != current.width || $0.height != current.height
@@ -199,6 +195,10 @@ enum PosterBoardVideo {
             }
             log("  → video: staging the pre-decoded product of "
                 + "\(selection.preGeneratedVideoName ?? "Video")")
+            log("  → pre-decoded product geometry: "
+                + "\(Self.productGeometryDescription(at: preGenerated)); "
+                + "current screen \(current.width)×\(current.height) "
+                + "@\(current.scale)x~\(current.idiom)")
             let fm = FileManager.default
             for child in try fm.contentsOfDirectory(at: preGenerated, includingPropertiesForKeys: nil) {
                 try fm.copyItem(at: child,
@@ -364,6 +364,59 @@ enum PosterBoardVideo {
         return sizes
     }
 
+    /// A stored document size vs. the current screen, with the iPad
+    /// orientation swap accepted: products decoded before the portrait
+    /// normalisation (Z1) carry a landscape document, and both shapes
+    /// stay flashable on the iPad they were made on. iPhone matching
+    /// is unchanged.
+    private static func sizeMatches(_ stored: (width: Int, height: Int),
+                                    _ current: PosterBoardScreenMetrics) -> Bool {
+        let toleranceW = max(8, current.width / 10)
+        let toleranceH = max(8, current.height / 10)
+        if abs(stored.width - current.width) <= toleranceW
+            && abs(stored.height - current.height) <= toleranceH { return true }
+        guard current.idiom == "ipad" else { return false }
+        return abs(stored.width - current.height) <= toleranceH
+            && abs(stored.height - current.width) <= toleranceW
+    }
+
+    /// Best-effort geometry evidence for the log: the screen classes
+    /// in a stored product's paths and the root bounds of its CAML
+    /// documents. Since the minimal index.xml (fix C) carries no
+    /// document size, the class names and the CAML roots are the only
+    /// on-disk record of the document a product was built for; the
+    /// flash path logs them so a field log shows what is actually
+    /// being installed.
+    static func productGeometryDescription(at directory: URL) -> String {
+        var classes = Set<String>()
+        var roots: [String] = []
+        guard let walker = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: nil) else {
+            return "product unreadable"
+        }
+        for case let url as URL in walker {
+            for component in url.pathComponents {
+                if let range = component.range(
+                    of: #"[0-9]+w-[0-9]+h@[0-9]+x~(iphone|ipad)"#,
+                    options: .regularExpression) {
+                    classes.insert(String(component[range]))
+                }
+            }
+            if url.lastPathComponent == "main.caml",
+               let text = try? String(contentsOf: url, encoding: .utf8),
+               let range = text.range(
+                of: #"bounds="0 0 [0-9.]+ [0-9.]+""#,
+                options: .regularExpression) {
+                roots.append(String(text[range]))
+            }
+        }
+        let classText = classes.isEmpty ? "no screen class found"
+            : classes.sorted().joined(separator: ", ")
+        let rootText = roots.isEmpty ? "no CAML root found"
+            : roots.joined(separator: ", ")
+        return "classes [\(classText)], CAML roots [\(rootText)]"
+    }
+
     /// Whether a stored product's documents disagree with the current
     /// screen beyond the flash gate's tolerance — the same comparison
     /// `generate` refuses on, exposed so the decoded-video list can
@@ -373,11 +426,8 @@ enum PosterBoardVideo {
     /// no documents and never mismatch.
     static func productMismatchesCurrentScreen(at directory: URL) async -> Bool {
         let current = await MainActor.run { Self.deviceScreenMetrics() }
-        let toleranceW = max(8, current.width / 10)
-        let toleranceH = max(8, current.height / 10)
         return productDocumentSizes(at: directory).contains {
-            abs($0.width - current.width) > toleranceW
-                || abs($0.height - current.height) > toleranceH
+            !Self.sizeMatches($0, current)
         }
     }
 
@@ -389,7 +439,20 @@ enum PosterBoardVideo {
         // The framing box's ruler wins when it carries one: the user
         // adjusted against that screen, and a later rotation must not
         // silently move the document out from under those offsets.
-        let metrics = plan.framing?.document ?? capturedMetrics
+        // One exception (Z1): a box measured against a landscape iPad
+        // document has offsets in a ruler this build no longer writes
+        // — documents are portrait-normalised on iPad now — and
+        // converting them would be a guess, so refuse loudly and let
+        // the user re-frame once instead of silently miscropping.
+        var metrics = capturedMetrics
+        if let boxDocument = plan.framing?.document {
+            if boxDocument.idiom == "ipad" && boxDocument.width > boxDocument.height {
+                throw DriftError("画面调整是按横屏测量的，现在的壁纸文档是竖屏的。请重新「调整」一次画面再解码。")
+            }
+            metrics = boxDocument
+        }
+        log("  → document ruler: \(metrics.width)×\(metrics.height) "
+            + "(from \(plan.framing?.document == nil ? "the device" : "the framing box"))")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
         try writeVideoLoopSkeleton(into: root, metrics: metrics,
                                    depthEffect: plan.depthEffect,
@@ -734,12 +797,18 @@ enum PosterBoardVideo {
         guard let screen = activeScreen(), !screen.bounds.isEmpty else {
             if !UIScreen.main.bounds.isEmpty {
                 let bounds = UIScreen.main.bounds
-                let width = max(1, Int(bounds.width.rounded()))
-                let height = max(1, Int(bounds.height.rounded()))
+                let rawWidth = max(1, Int(bounds.width.rounded()))
+                let rawHeight = max(1, Int(bounds.height.rounded()))
                 let scale = max(1, Int(UIScreen.main.scale.rounded()))
                 let idiom = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+                let (width, height) = canonicalDocumentSize(width: rawWidth,
+                                                             height: rawHeight,
+                                                             idiom: idiom)
                 log("  ⚠️ no window scene is reachable; using the main screen's "
-                    + "\(width)x\(height)@\(scale)x~\(idiom) document instead.")
+                    + "\(width)x\(height)@\(scale)x~\(idiom) document instead."
+                    + (width != rawWidth
+                        ? " [screen reported \(rawWidth)x\(rawHeight); normalised to portrait]"
+                        : ""))
                 return PosterBoardScreenMetrics(width: width, height: height,
                                                 scale: scale, idiom: idiom)
             }
@@ -749,14 +818,34 @@ enum PosterBoardVideo {
             return PosterBoardScreenMetrics(width: 390, height: 844, scale: 3, idiom: "iphone")
         }
         let bounds = screen.bounds
-        let width = max(1, Int(bounds.width.rounded()))
-        let height = max(1, Int(bounds.height.rounded()))
+        let rawWidth = max(1, Int(bounds.width.rounded()))
+        let rawHeight = max(1, Int(bounds.height.rounded()))
         let scale = max(1, Int(screen.scale.rounded()))
         let idiom = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let (width, height) = canonicalDocumentSize(width: rawWidth,
+                                                     height: rawHeight,
+                                                     idiom: idiom)
         log("  → document \(width)×\(height) points @\(scale)x~\(idiom) "
-            + "(the device screen; the reference assumes a 390x844 iPhone)")
+            + "(the device screen; the reference assumes a 390x844 iPhone)"
+            + (width != rawWidth
+                ? " [screen reported \(rawWidth)×\(rawHeight); normalised to portrait]"
+                : ""))
         return PosterBoardScreenMetrics(width: width, height: height,
                                         scale: scale, idiom: idiom)
+    }
+
+    /// An iPad's document is always its natural portrait shape
+    /// (Z1, 2026-11-29). `UIScreen.bounds` follows the interface
+    /// orientation, so a landscape session would otherwise build a
+    /// 1210×834 document and a `1210w-834h@2x~ipad` class — while
+    /// every field case of the iPad lock-screen zoom (2.1–2.3×,
+    /// centre-cropped) was decoded in landscape, and the measured
+    /// factors track the squared aspect ratio of a transposed
+    /// document. iPhone values are returned untouched.
+    private static func canonicalDocumentSize(width: Int, height: Int,
+                                              idiom: String) -> (width: Int, height: Int) {
+        guard idiom == "ipad" else { return (width, height) }
+        return (min(width, height), max(width, height))
     }
 
     /// The display of the foreground scene — the one screen every
@@ -867,20 +956,38 @@ enum PosterBoardVideo {
         log("  → live photo: \(plan.name) → portrait-layer_settling-video.MOV "
             + "(\(ByteCountFormatter.string(fromByteCount: fileSize(settling), countStyle: .file)))")
 
-        // The .aar is a container of exactly two members: the descriptor's
-        // contents.plist and the video.
-        try wrapInAAR(contentsPlist: PosterBoardResources.livePhotoContentsPlist,
-                      video: settling,
-                      output: segmentation.appendingPathComponent("segmentation.data.aar"))
-
         guard let thumbnail = plan.thumbnail else {
             throw DriftError("实况照片壁纸需要一帧定格图（.heic）。"
                 + "在「视频」标签页选一帧，或者打开循环。")
         }
         // The reference writes the picked bytes over all three slots without
         // looking at what they are; the descriptor's assets are HEIC, so the
-        // picker asks for HEIC.
-        let thumbBytes = try Data(contentsOf: thumbnail, options: .mappedIfSafe)
+        // picker asks for HEIC. Drift's own freeze-frame picker saves a PNG,
+        // though — those bytes have to be re-encoded first (see
+        // `heicThumbnailBytes`).
+        let thumbBytes = try heicThumbnailBytes(thumbnail)
+        log("  → live photo: thumbnail written as HEIC (\(thumbBytes.count) bytes)")
+
+        // The .aar is a container of exactly two members: the descriptor's
+        // contents.plist and the video. That plist carries its own
+        // layouts — three of them, computed by the Photos analysis for
+        // the template's 3024×4032 reference photo — and they are what
+        // the Photos poster provider renders by: rewriting the layer
+        // stack's Contents.json for the still (build 9) changed
+        // nothing on screen (field case 2026-11-29, Grace's phone: the
+        // rewritten descriptor displayed pixel-identically to the
+        // unrewritten one). Rewrite the segmentation layouts for the
+        // actual still the same way (see
+        // `rewriteLivePhotoSegmentationLayout`).
+        var aarPlist = PosterBoardResources.livePhotoContentsPlist
+        if let still = imagePixelSize(of: thumbBytes) {
+            aarPlist = rewriteLivePhotoSegmentationLayout(
+                aarPlist, stillWidth: still.width, stillHeight: still.height, log: log)
+        }
+        try wrapInAAR(contentsPlist: aarPlist,
+                      video: settling,
+                      output: segmentation.appendingPathComponent("segmentation.data.aar"))
+
         let slots = ["input.segmentation/asset.resource/Adjusted.HEIC",
                      "input.segmentation/asset.resource/proxy.heic",
                      "output.layerStack/portrait-layer_background.HEIC"]
@@ -890,6 +997,215 @@ enum PosterBoardVideo {
                                                     withIntermediateDirectories: true)
             try thumbBytes.write(to: destination)
         }
+
+        // The template's layer layout (Contents.json) was authored
+        // for the reference's own 1320×2868 still: its visible
+        // window shows only the middle of the image, so any other
+        // still lands zoomed and off-centre (field case
+        // 2026-11-29, Grace's phone: the picked frame showed at
+        // roughly 1.5×, cropped on every side). Grace's standing
+        // rule is that the picked frame is what the lock screen
+        // shows, so the layout is rewritten for the actual still
+        // (see `rewriteLivePhotoLayout`).
+        if let still = imagePixelSize(of: thumbBytes) {
+            rewriteLivePhotoLayout(
+                at: layerStack.appendingPathComponent("Contents.json"),
+                stillWidth: still.width, stillHeight: still.height, log: log)
+        }
+    }
+
+    /// Pixel dimensions of an image's first frame, read from its
+    /// properties — no decode.
+    private static func imagePixelSize(of data: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                as? [String: Any],
+              let width = props[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = props[kCGImagePropertyPixelHeight as String] as? Int,
+              width > 0, height > 0 else { return nil }
+        return (width, height)
+    }
+
+    /// Rewrite a live-photo descriptor's layer layout
+    /// (`output.layerStack/Contents.json`) so the picked still
+    /// displays in full: the background and settling-video
+    /// layers and the visible window all become the whole frame
+    /// at the still's real size, the parallax padding goes to
+    /// zero (there is no overscan left to parallax into), and
+    /// the clock-area rect is scaled from the template's
+    /// reference size into the same relative place. A file that
+    /// will not parse keeps the template's layout — a shipped
+    /// descriptor with the old framing beats a failed decode.
+    private static func rewriteLivePhotoLayout(
+        at url: URL, stillWidth: Int, stillHeight: Int,
+        log: @escaping @Sendable (String) -> Void
+    ) {
+        guard let data = try? Data(contentsOf: url),
+              var root = (try? JSONSerialization.jsonObject(with: data))
+                as? [String: Any],
+              var properties = root["properties"] as? [String: Any],
+              var portrait = properties["portraitLayout"] as? [String: Any],
+              let imageSize = portrait["imageSize"] as? [String: Any],
+              let refWidth = (imageSize["Width"] as? NSNumber)?.doubleValue,
+              let refHeight = (imageSize["Height"] as? NSNumber)?.doubleValue,
+              refWidth > 0, refHeight > 0,
+              var layers = root["layers"] as? [[String: Any]]
+        else {
+            log("  → live photo: layer layout left as shipped (Contents.json not recognised)")
+            return
+        }
+        let w = Double(stillWidth), h = Double(stillHeight)
+        func frame(_ x: Double, _ y: Double, _ width: Double, _ height: Double)
+            -> [String: Any] {
+            ["X": x, "Y": y, "Width": width, "Height": height]
+        }
+        for index in layers.indices {
+            let name = layers[index]["filename"] as? String ?? ""
+            if name.hasSuffix(".HEIC") || name.hasSuffix(".MOV") {
+                layers[index]["frame"] = frame(0, 0, w, h)
+            }
+        }
+        root["layers"] = layers
+        portrait["imageSize"] = ["Width": w, "Height": h]
+        portrait["visibleFrame"] = frame(0, 0, w, h)
+        portrait["inactiveFrame"] = frame(0, 0, w, h)
+        portrait["parallaxPadding"] = ["Width": 0.0, "Height": 0.0]
+        if let time = portrait["timeFrame"] as? [String: Any],
+           let tx = (time["X"] as? NSNumber)?.doubleValue,
+           let ty = (time["Y"] as? NSNumber)?.doubleValue,
+           let tw = (time["Width"] as? NSNumber)?.doubleValue,
+           let th = (time["Height"] as? NSNumber)?.doubleValue {
+            portrait["timeFrame"] = frame(tx * w / refWidth, ty * h / refHeight,
+                                          tw * w / refWidth, th * h / refHeight)
+        }
+        properties["portraitLayout"] = portrait
+        root["properties"] = properties
+        guard let out = try? JSONSerialization.data(
+            withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
+              (try? out.write(to: url, options: .atomic)) != nil
+        else {
+            log("  → live photo: layer layout left as shipped (Contents.json rewrite failed)")
+            return
+        }
+        log("  → live photo: layer layout rewritten for the \(stillWidth)×\(stillHeight) still (full frame)")
+    }
+
+    /// Rewrite the layouts inside the segmentation package's
+    /// contents.plist (the `.aar` member) for the actual still.
+    /// The plist ships with three portrait layouts — `layout`,
+    /// `settlingEffectLayout`, `headroomLayout` — computed by the
+    /// Photos analysis pipeline for the template's 3024×4032
+    /// reference photo, and the Photos poster provider renders the
+    /// still by them; the layer stack's Contents.json is not the
+    /// deciding file (build 9 rewrote it and the lock screen did
+    /// not change by a single pixel). The settling effect's bounds
+    /// — a normalized rect the template insets by about 5% on
+    /// every side — are set to the whole frame as well: with the
+    /// still at full frame, the inset left a hairline seam around
+    /// the playing video (field case 2026-11-29, Grace's phone).
+    /// Each layout gets the same
+    /// treatment as the layer stack: image size and both frames
+    /// become the whole still, the parallax padding goes to zero,
+    /// and the clock-area rect is scaled from that layout's own
+    /// reference size. Analysis results (scores, regions, colours)
+    /// and the normalized `layoutConfiguration` are left alone. A
+    /// plist that will not parse, or in which no layout is
+    /// recognised, is returned unchanged — the shipped layouts
+    /// beat a failed decode.
+    private static func rewriteLivePhotoSegmentationLayout(
+        _ data: Data, stillWidth: Int, stillHeight: Int,
+        log: @escaping @Sendable (String) -> Void
+    ) -> Data {
+        var format = PropertyListSerialization.PropertyListFormat.xml
+        guard let object = try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: &format),
+              var root = object as? [String: Any]
+        else {
+            log("  → live photo: segmentation layout left as shipped (contents.plist not recognised)")
+            return data
+        }
+        let w = Double(stillWidth), h = Double(stillHeight)
+        func frame(_ x: Double, _ y: Double, _ width: Double, _ height: Double)
+            -> [String: Any] {
+            ["X": x, "Y": y, "Width": width, "Height": height]
+        }
+        var rewritten = 0
+        for key in ["layout", "settlingEffectLayout", "headroomLayout"] {
+            guard var layout = root[key] as? [String: Any],
+                  var portrait = layout["portrait"] as? [String: Any],
+                  let imageSize = portrait["imageSize"] as? [String: Any],
+                  let refWidth = (imageSize["Width"] as? NSNumber)?.doubleValue,
+                  let refHeight = (imageSize["Height"] as? NSNumber)?.doubleValue,
+                  refWidth > 0, refHeight > 0
+            else { continue }
+            portrait["imageSize"] = ["Width": w, "Height": h]
+            portrait["visibleFrame"] = frame(0, 0, w, h)
+            portrait["inactiveFrame"] = frame(0, 0, w, h)
+            portrait["parallaxPadding"] = ["Width": 0.0, "Height": 0.0]
+            if let time = portrait["timeFrame"] as? [String: Any],
+               let tx = (time["X"] as? NSNumber)?.doubleValue,
+               let ty = (time["Y"] as? NSNumber)?.doubleValue,
+               let tw = (time["Width"] as? NSNumber)?.doubleValue,
+               let th = (time["Height"] as? NSNumber)?.doubleValue {
+                portrait["timeFrame"] = frame(tx * w / refWidth, ty * h / refHeight,
+                                              tw * w / refWidth, th * h / refHeight)
+            }
+            layout["portrait"] = portrait
+            root[key] = layout
+            rewritten += 1
+        }
+        if root["settlingEffectBounds"] is [String: Any] {
+            root["settlingEffectBounds"] = frame(0, 0, 1, 1)
+            rewritten += 1
+        }
+        guard rewritten > 0,
+              let out = try? PropertyListSerialization.data(
+                fromPropertyList: root, format: format, options: 0)
+        else {
+            log("  → live photo: segmentation layout left as shipped (contents.plist not recognised)")
+            return data
+        }
+        log("  → live photo: segmentation layout rewritten for the \(stillWidth)×\(stillHeight) still (full frame)")
+        return out
+    }
+
+    /// The still image for a live-photo product, as real HEIC
+    /// bytes. The descriptor's three still slots are HEIC files,
+    /// but the video page's freeze-frame picker saves a PNG;
+    /// writing the PNG bytes into a `.HEIC` slot leaves the
+    /// system's Photos poster provider with a background it
+    /// cannot decode — field case 2026-11-29 (Grace's own
+    /// phone, nightly build 6): the descriptor enrolled and
+    /// verified in the store, yet the lock screen showed black
+    /// and the wallpaper editor refused to save the wallpaper
+    /// at all. A file that already is HEIC passes through
+    /// untouched; anything else is decoded and re-encoded.
+    private static func heicThumbnailBytes(_ thumbnail: URL) throws -> Data {
+        let raw = try Data(contentsOf: thumbnail, options: .mappedIfSafe)
+        // ISO-BMFF brand box: "ftyp" at offset 4, the brand at
+        // offset 8; these brands are the HEIC family.
+        if raw.count > 12, raw[4..<8] == Data("ftyp".utf8) {
+            let brand = String(bytes: raw[8..<12], encoding: .ascii) ?? ""
+            if ["heic", "heix", "hevc", "hevx", "mif1", "mif2", "msf1"].contains(brand) {
+                return raw
+            }
+        }
+        guard let source = CGImageSourceCreateWithData(raw as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw DriftError("定格图读不出来，换一帧试试。")
+        }
+        let encoded = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            encoded, "public.heic" as CFString, 1, nil) else {
+            throw DriftError("定格图转不成 HEIC，换一帧试试。")
+        }
+        CGImageDestinationAddImage(
+            destination, image,
+            [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw DriftError("定格图转不成 HEIC，换一帧试试。")
+        }
+        return encoded as Data
     }
 
     // MARK: - `.aar`
