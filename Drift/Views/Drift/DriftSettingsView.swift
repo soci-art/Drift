@@ -50,6 +50,14 @@ struct DriftSettingsView: View {
     @State private var baselineClearing = false
     @State private var showBaselineCleared = false
     @State private var baselineClearedMessage = ""
+    /// Kernel-direct database backups: one per kernel write. The writer
+    /// prunes to the newest few automatically; this is the manual clear for
+    /// the rest, measured off the main thread like the cache breakdown.
+    @State private var kernelBackupPresence: KernelDirectBackups.Presence?
+    @State private var confirmClearKernelBackups = false
+    @State private var kernelBackupsClearing = false
+    @State private var showKernelBackupsCleared = false
+    @State private var kernelBackupsClearedMessage = ""
     // #312 (Grace, 2026-11-13): the clear-cache outcome is a popup
     // now, not a standing line under the button — the same rule the
     // upload outcomes got in #277.
@@ -69,6 +77,7 @@ struct DriftSettingsView: View {
                 localRouteSection
                 lowSpaceExperimentSection
                 baselineSection
+                kernelBackupSection
                 historySection
                 recordsSection
                 appSection
@@ -164,6 +173,18 @@ struct DriftSettingsView: View {
                               ])
             .driftActionSheet(isPresented: $showBaselineCleared, title: "清理完成",
                               message: baselineClearedMessage,
+                              actions: [DriftSheetAction("知道了") {}])
+            .driftActionSheet(isPresented: $confirmClearKernelBackups, title: "清理内核数据库备份？",
+                              message: kernelBackupPresence.map {
+                                "将删除当前 \(KernelDirectBackups.format($0.bytes)) 的内核直刷数据库备份（\($0.copies) 份）。这些是每次内核写库前留的数据库副本，用来在写坏时回滚；清理后这些旧副本就没了。每次内核刷会自动只保留最近 \(KernelDirectBackups.keepCount) 份。"
+                              },
+                              actions: [
+                                DriftSheetAction("清理", destructive: true) {
+                                    Task { await clearKernelBackups() }
+                                },
+                              ])
+            .driftActionSheet(isPresented: $showKernelBackupsCleared, title: "清理完成",
+                              message: kernelBackupsClearedMessage,
                               actions: [DriftSheetAction("知道了") {}])
             .driftActionSheet(isPresented: $confirmClearHistory, title: "清空全部刷入记录？",
                               message: "记录清空后无法恢复。此操作只清记录，不会删除设备上已刷入的壁纸——要删壁纸请用主页的「本机壁纸管理」。",
@@ -412,6 +433,46 @@ struct DriftSettingsView: View {
         }
         .task {
             baselinePresence = await Task.detached { RestoreBaseline.measure() }.value
+        }
+    }
+
+    // MARK: - Kernel direct database backups
+
+    private var kernelBackupSection: some View {
+        Section("内核直刷数据库备份") {
+            HStack {
+                Label("已保留的备份", systemImage: "externaldrive.badge.timemachine")
+                Spacer()
+                if let kernelBackupPresence {
+                    if kernelBackupPresence.isEmpty {
+                        Text("无").foregroundStyle(.secondary)
+                    } else {
+                        Text(kernelBackupPresence.copies > 1
+                             ? "\(KernelDirectBackups.format(kernelBackupPresence.bytes))（\(kernelBackupPresence.copies) 份）"
+                             : KernelDirectBackups.format(kernelBackupPresence.bytes))
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("…").foregroundStyle(.secondary)
+                }
+            }
+            if let kernelBackupPresence, !kernelBackupPresence.isEmpty {
+                Button {
+                    confirmClearKernelBackups = true
+                } label: {
+                    HStack {
+                        Label("清理内核数据库备份", systemImage: "trash")
+                        Spacer()
+                        if kernelBackupsClearing { ProgressView() }
+                    }
+                }
+                .disabled(kernelBackupsClearing || session.running)
+            }
+            Text("内核直刷每次写库前会把设备现有数据库（含 -wal / -shm）复制一份，写坏了可以回滚。每次内核刷会自动只保留最近 \(KernelDirectBackups.keepCount) 份；这里可以清掉更早的或全部。只删这份备份，不动壁纸商店、回执和刷入记录。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .task {
+            kernelBackupPresence = await Task.detached { KernelDirectBackups.measure() }.value
         }
     }
 
@@ -818,6 +879,32 @@ struct DriftSettingsView: View {
             AppLog.op("清理恢复副本：省出 \(freed)")
         } catch {
             AppLog.failure("清理恢复副本：失败 — \(error.localizedDescription)")
+            session.errorText = error.localizedDescription
+        }
+    }
+
+    /// Delete the kernel-direct database backups off the main thread, then
+    /// refresh the measured row and report through the root popup.
+    private func clearKernelBackups() async {
+        guard !session.running else {
+            session.errorText = "正在刷入，先不要清理内核数据库备份。"
+            return
+        }
+        kernelBackupsClearing = true
+        defer { kernelBackupsClearing = false }
+        do {
+            let result = try await Task.detached { try KernelDirectBackups.clear() }.value
+            kernelBackupPresence = result.after
+            let freed = KernelDirectBackups.format(result.freedBytes)
+            if result.after.isEmpty {
+                kernelBackupsClearedMessage = "省出约 \(freed)。内核数据库备份已删除；下一次内核直刷会重新创建一份。"
+            } else {
+                kernelBackupsClearedMessage = "清理了约 \(freed)，但还剩 \(KernelDirectBackups.format(result.after.bytes)) 没删掉。请退出设置页再试一次。"
+            }
+            showKernelBackupsCleared = true
+            AppLog.op("清理内核数据库备份：省出 \(freed)")
+        } catch {
+            AppLog.failure("清理内核数据库备份：失败 — \(error.localizedDescription)")
             session.errorText = error.localizedDescription
         }
     }

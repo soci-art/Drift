@@ -20,6 +20,19 @@ enum KernelDirectWriter {
         let systemImportOnly: Bool
     }
 
+    /// The database committed and the descriptor folders are on disk, but the
+    /// delayed recheck could not confirm them. This is deliberately distinct
+    /// from "the write failed": the caller must still journal what actually
+    /// landed, otherwise the store holds an invisible copy that the next run
+    /// will duplicate. `confirmed` is the subset present in both the database
+    /// and the store at recheck time.
+    struct PartialWriteFailure: LocalizedError {
+        let message: String
+        let placed: [Placed]
+        let confirmed: Set<String>
+        var errorDescription: String? { message }
+    }
+
     private struct Source {
         let name: String
         let url: URL
@@ -392,14 +405,22 @@ enum KernelDirectWriter {
         }
 
         log("[内核数据库] 原始数据库备份：\(registration.backupDirectory)")
+        let pruned = KernelDirectBackups.prune()
+        if pruned > 0 {
+            log("[内核数据库] 旧备份清理：移除 \(pruned) 份，保留最近 \(KernelDirectBackups.keepCount) 份")
+        }
+
         log("[内核数据库] COMMIT 后完整性：\(registration.integrityCheck)")
         log("[内核数据库] COMMIT 后立即行核验：\(registration.registeredKeys.count)/\(registrationItems.count)")
         if registration.integrityCheck != "ok" {
-            throw DriftError("SQLite 已提交，但 integrity_check 异常：\(registration.integrityCheck)。"
-                + "已保留文件与数据库现场，请勿重复刷入。")
+            throw PartialWriteFailure(
+                message: "SQLite 已提交，但 integrity_check 异常：\(registration.integrityCheck)。"
+                    + "已保留文件与数据库现场，请勿重复刷入。",
+                placed: placed,
+                confirmed: Set(pending.map(\.key)))
         }
 
-        log("[内核写入] 文件发布和数据库提交完成，5 秒后进行延迟复查")
+        log("[内核写入] 文件发布和数据库提交完成，等待 5 秒确认系统没有回滚…")
         Thread.sleep(forTimeInterval: 5.0)
 
         let registered: Set<String>
@@ -437,9 +458,12 @@ enum KernelDirectWriter {
         }
 
         guard missingRegistration.isEmpty, missingDirectories.isEmpty else {
-            throw DriftError("5 秒延迟复查未通过：数据库登记 \(registered.count)/\(expected.count)，"
-                + "描述符目录 \(directoriesPresent.count)/\(expected.count)。"
-                + "请查看日志中的 ①/②/③ 分类；本次没有报告刷入成功。")
+            throw PartialWriteFailure(
+                message: "5 秒延迟复查未通过：数据库登记 \(registered.count)/\(expected.count)，"
+                    + "描述符目录 \(directoriesPresent.count)/\(expected.count)。"
+                    + "请查看日志中的 ①/②/③ 分类；本次没有报告刷入成功。",
+                placed: placed,
+                confirmed: registered.intersection(directoriesPresent))
         }
 
         log("[④ 文件与登记均持续存在] 若系统壁纸列表仍不显示，再检查 descriptor/WallpaperKit 内容兼容。")
@@ -616,6 +640,13 @@ enum KernelDirectWriter {
     ) throws -> PendingDescriptor {
         let manager = FileManager.default
         try manager.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        // A killed process leaves `.drift-kernel-staging-*` behind: the defer
+        // that removes it only runs on a normal return. Clean this run's
+        // provider directory before adding another, so they cannot pile up.
+        for stale in (try? manager.contentsOfDirectory(atPath: parent)) ?? [] {
+            guard stale.hasPrefix(".drift-kernel-staging-") else { continue }
+            try? manager.removeItem(atPath: parent + "/" + stale)
+        }
         let destination = parent + "/" + name
         guard !manager.fileExists(atPath: destination) else {
             throw DriftError("目标描述符目录已存在，拒绝覆盖：\(destination)")
