@@ -679,14 +679,6 @@ final class DriftSession: ObservableObject {
         guard !selection.tendies.isEmpty || hasVideo else {
             return (false, "先选择要写入的壁纸包或视频。")
         }
-        // The video generator writes an iOS 26+ descriptor tree (index.xml /
-        // main.caml / Wallpaper.plist). The kernel route is open on 17/18,
-        // where that shape is not read; refuse the video before the kernel
-        // chain instead of writing a descriptor the system ignores.
-        if hasVideo,
-           (PosterBoard.compareVersion(WorseQueryEscape.processVersion, "26.0") ?? -1) < 0 {
-            return (false, "视频壁纸的描述文件是 iOS 26 起的格式，内核直刷在 iOS 17/18 上刷不了视频。先刷 .tendies 包，视频请用别的通道。")
-        }
         guard !selection.fullReset, selection.resetModes.isEmpty else {
             return (false, "内核直刷不处理壁纸商店重置任务。")
         }
