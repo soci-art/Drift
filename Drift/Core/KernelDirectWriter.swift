@@ -492,7 +492,16 @@ enum KernelDirectWriter {
         let name: String
         let packageName: String
         let generation: Int
+        /// `configurations`（已安装的壁纸）或 `descriptors`（画廊条目）。
+        let channel: String
     }
+
+    /// 商店里壁纸出现的两条通道，扫描和删除都必须同时认。
+    ///
+    /// 2026-11-30 的 iOS 18.5 个案：系统把在册壁纸归在 `configurations`，
+    /// 而这里的扫描只数 `descriptors`，于是商店里明明还有 21 张在册，
+    /// 管理页却报「0 个描述符」，用户连删都删不掉。
+    static let storeChannels = ["configurations", "descriptors"]
 
     /// Read the live PosterBoard store after the caller has completed the
     /// kernel probe. This is deliberately a plain filesystem enumeration:
@@ -513,64 +522,75 @@ enum KernelDirectWriter {
                 continue
             }
             for provider in providers where PosterBoard.managedProviders.contains(provider) {
-                let descriptorsPath = extensionsPath + "/\(provider)/descriptors"
-                guard let uuids = try? manager.contentsOfDirectory(atPath: descriptorsPath) else {
-                    continue
-                }
-                for uuid in uuids {
-                    let descriptorPath = descriptorsPath + "/\(uuid)"
-                    var isDirectory: ObjCBool = false
-                    guard manager.fileExists(atPath: descriptorPath, isDirectory: &isDirectory),
-                          isDirectory.boolValue else {
+                for channel in storeChannels {
+                    let channelPath = extensionsPath + "/\(provider)/\(channel)"
+                    guard let uuids = try? manager.contentsOfDirectory(atPath: channelPath) else {
                         continue
                     }
+                    for uuid in uuids {
+                        let entryPath = channelPath + "/" + uuid
+                        var isDirectory: ObjCBool = false
+                        guard manager.fileExists(atPath: entryPath, isDirectory: &isDirectory),
+                              isDirectory.boolValue else {
+                            continue
+                        }
 
-                    var packageName = ""
-                    let versionsPath = descriptorPath + "/versions"
-                    if let versions = try? manager.contentsOfDirectory(atPath: versionsPath) {
-                        for version in versions {
-                            let contentsPath = versionsPath + "/\(version)/contents"
-                            if let contents = try? manager.contentsOfDirectory(atPath: contentsPath),
-                               let wallpaper = contents.first(where: { $0.hasSuffix(".wallpaper") }) {
-                                packageName = String(wallpaper.dropLast(".wallpaper".count))
-                                break
+                        var packageName = ""
+                        let versionsPath = entryPath + "/versions"
+                        if let versions = try? manager.contentsOfDirectory(atPath: versionsPath) {
+                            for version in versions {
+                                let contentsPath = versionsPath + "/\(version)/contents"
+                                if let contents = try? manager.contentsOfDirectory(atPath: contentsPath),
+                                   let wallpaper = contents.first(where: { $0.hasSuffix(".wallpaper") }) {
+                                    packageName = String(wallpaper.dropLast(".wallpaper".count))
+                                    break
+                                }
                             }
                         }
+                        let name = packageName.isEmpty ? String(uuid.prefix(8)) : packageName
+                        entries.append(StoreEntry(
+                            provider: provider,
+                            uuid: uuid,
+                            name: name,
+                            packageName: packageName,
+                            generation: generation,
+                            channel: channel
+                        ))
                     }
-                    let name = packageName.isEmpty ? String(uuid.prefix(8)) : packageName
-                    entries.append(StoreEntry(
-                        provider: provider,
-                        uuid: uuid,
-                        name: name,
-                        packageName: packageName,
-                        generation: generation
-                    ))
                 }
             }
         }
 
-        log("[内核管理] 商店扫描：\(entries.count) 个描述符。")
+        let configurations = entries.filter { $0.channel == "configurations" }.count
+        let descriptors = entries.count - configurations
+        log("[内核管理] 商店扫描：\(entries.count) 个条目（configurations \(configurations)，descriptors \(descriptors)）。")
         return entries
     }
 
     /// Remove only the descriptor folder. PosterBoard reconciles its own
     /// database registration; this operation must never edit SQLite rows.
+    ///
+    /// `channel` 决定删 `configurations`（已安装）还是 `descriptors`
+    /// （画廊）下那一份——两条通道各有一份目录，删错通道等于什么都没做。
+    /// 默认 `descriptors`：老回执里没有记录通道，按历史行为走。
     static func deleteDescriptor(
         storePath: String,
         provider: String,
         uuid: String,
         generation: Int,
+        channel: String = "descriptors",
         log: @escaping @Sendable (String) -> Void
     ) throws {
         let normalizedStorePath = storePath.hasSuffix("/")
             ? String(storePath.dropLast())
             : storePath
         let path = normalizedStorePath
-            + "/\(generation)/Extensions/\(provider)/descriptors/\(uuid)"
+            + "/\(generation)/Extensions/\(provider)/\(channel)/\(uuid)"
         let parent = (path as NSString).deletingLastPathComponent
 
         guard generation > 0,
               PosterBoard.managedProviders.contains(provider),
+              storeChannels.contains(channel),
               !uuid.isEmpty, uuid != ".", uuid != "..",
               !uuid.contains("/"),
               path.hasPrefix(normalizedStorePath + "/"),
@@ -581,7 +601,7 @@ enum KernelDirectWriter {
         let manager = FileManager.default
         var isDirectory: ObjCBool = false
         guard manager.fileExists(atPath: path, isDirectory: &isDirectory) else {
-            log("[内核管理] 描述符目录已经不在商店里：\(provider)/\(uuid)")
+            log("[内核管理] 目录已经不在商店里：\(provider)/\(channel)/\(uuid)")
             return
         }
         guard isDirectory.boolValue else {
@@ -593,7 +613,7 @@ enum KernelDirectWriter {
         guard !manager.fileExists(atPath: path) else {
             throw DriftError("内核删除后仍然能看到描述符目录，没有确认删除。")
         }
-        log("[内核管理] 删除后核验：目录已不在商店（\(provider)/\(uuid)）。")
+        log("[内核管理] 删除后核验：目录已不在商店（\(provider)/\(channel)/\(uuid)）。")
     }
 
     private static func generationDirectories(in storePath: String) -> [Int] {
