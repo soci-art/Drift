@@ -19,6 +19,9 @@ struct VideoLockPreviewView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var displaySize: CGSize = .zero
     @State private var now = Date()
+    /// The current screen ruler; the preview follows rotation so it shows the
+    /// same document the decode would write now.
+    @State private var metrics: PosterBoardScreenMetrics = PosterBoardVideo.deviceScreenMetrics()
     /// Same leaving teardown as the framing page: the player
     /// comes out before the dismissal animation runs.
     @State private var leaving = false
@@ -28,11 +31,12 @@ struct VideoLockPreviewView: View {
         DispatchQueue.main.async { dismiss() }
     }
 
-    private var docW: Int {
-        (framing?.document ?? PosterBoardVideo.deviceScreenMetrics()).width
-    }
-    private var docH: Int {
-        (framing?.document ?? PosterBoardVideo.deviceScreenMetrics()).height
+    private var docW: Int { metrics.width }
+    private var docH: Int { metrics.height }
+    /// The framing moved onto the current ruler. A pre-rotation framing keeps
+    /// its scale and swaps its offsets with the document's width/height.
+    private var effectiveFraming: PosterBoardFraming? {
+        framing?.reoriented(to: metrics)
     }
 
     /// The lock face's clock is NOT proportional to the screen:
@@ -42,9 +46,7 @@ struct VideoLockPreviewView: View {
     /// (Grace's field case, 2026-11-28 — the preview's clock
     /// stood 2.1× the real one). On iPad the face therefore uses
     /// the measured real sizes, clock and date alike.
-    private var isPad: Bool {
-        (framing?.document ?? PosterBoardVideo.deviceScreenMetrics()).idiom == "ipad"
-    }
+    private var isPad: Bool { metrics.idiom == "ipad" }
     private func clockFontSize(in size: CGSize) -> Double {
         isPad ? 130 : size.width * 0.235
     }
@@ -84,6 +86,7 @@ struct VideoLockPreviewView: View {
                 .padding(.trailing, 18)
             }
             .ignoresSafeArea()
+            .onChange(of: geo.size) { _, _ in synchronizeRuler() }
         }
         .ignoresSafeArea()
         .task { await loadDisplaySize() }
@@ -101,13 +104,22 @@ struct VideoLockPreviewView: View {
     /// same numbers the decode writes.
     private func videoRect(in size: CGSize) -> CGRect {
         let cover = max(size.width / displaySize.width, size.height / displaySize.height)
-        let scale = framing?.scale ?? 1
+        let applied = effectiveFraming
+        let scale = applied?.scale ?? 1
         let w = displaySize.width * cover * scale
         let h = displaySize.height * cover * scale
         let k = size.width / Double(docW)
-        let cx = size.width / 2 + (framing?.offsetX ?? 0) * k
-        let cy = size.height / 2 + (framing?.offsetY ?? 0) * k
+        let cx = size.width / 2 + (applied?.offsetX ?? 0) * k
+        let cy = size.height / 2 + (applied?.offsetY ?? 0) * k
         return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+
+    /// Re-read the screen when the window turns; the rubber band follows the
+    /// current orientation instead of the one the preview opened in.
+    private func synchronizeRuler() {
+        let current = PosterBoardVideo.deviceScreenMetrics()
+        guard current.width != metrics.width || current.height != metrics.height else { return }
+        metrics = current
     }
 
     /// The lock-screen furniture, at the real screen's proportions

@@ -86,6 +86,22 @@ struct PosterBoardFraming: Equatable {
     var document: PosterBoardScreenMetrics?
 
     var isDefault: Bool { scale == 1 && offsetX == 0 && offsetY == 0 }
+
+    /// Move a framing onto another document ruler. A rotated device swaps
+    /// document width and height, so the offsets swap with them; the scale
+    /// is dimensionless and carries over unchanged. Anything else only
+    /// replaces the ruler (a resize within the same orientation).
+    func reoriented(to metrics: PosterBoardScreenMetrics) -> PosterBoardFraming {
+        var copy = self
+        if let old = document,
+           old.width == metrics.height, old.height == metrics.width,
+           old != metrics {
+            copy.offsetX = offsetY
+            copy.offsetY = offsetX
+        }
+        copy.document = metrics
+        return copy
+    }
 }
 
 /// A video wallpaper, as the page has assembled it.
@@ -426,27 +442,21 @@ enum PosterBoardVideo {
     }
 
     /// `create_video_loop_files`.
-    private static func generateLoop(plan: PosterBoardVideoPlan,
+    private static func generateLoop(plan inputPlan: PosterBoardVideoPlan,
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
                                      log: @escaping @Sendable (String) -> Void) async throws {
-        // The framing box's ruler wins when it carries one: the user
-        // adjusted against that screen, and a later rotation must not
-        // silently move the document out from under those offsets.
-        // One exception (Z1): a box measured against a landscape iPad
-        // document has offsets in a ruler this build no longer writes
-        // — documents are portrait-normalised on iPad now — and
-        // converting them would be a guess, so refuse loudly and let
-        // the user re-frame once instead of silently miscropping.
-        var metrics = capturedMetrics
-        if let boxDocument = plan.framing?.document {
-            if boxDocument.idiom == "ipad" && boxDocument.width > boxDocument.height {
-                throw DriftError("画面调整是按横屏测量的，现在的壁纸文档是竖屏的。请重新「调整」一次画面再解码。")
-            }
-            metrics = boxDocument
+        var plan = inputPlan
+        if let framing = plan.framing {
+            plan.framing = framing.reoriented(to: capturedMetrics)
         }
+        // The document follows the screen's current orientation, and the
+        // framing is moved onto that same ruler. A box measured before a
+        // rotation swaps its offsets with the document's width/height; a box
+        // measured on the same orientation keeps them as they are.
+        let metrics = capturedMetrics
         log("  → document ruler: \(metrics.width)×\(metrics.height) "
-            + "(from \(plan.framing?.document == nil ? "the device" : "the framing box"))")
+            + "(the device's current orientation)")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
         try writeVideoLoopSkeleton(into: root, metrics: metrics,
                                    depthEffect: plan.depthEffect,
