@@ -48,9 +48,8 @@ struct DriftRootView: View {
             runPermissionPass()
             runLaunchFlow()
             // The forced-update gate's launch pass (Grace,
-            // 2026-11-30): a nightly build stays covered until this
-            // confirms it is the latest on its line. A no-op on the
-            // release line.
+            // 2026-11-30): the build stays covered until this
+            // confirms it is the latest on its own line.
             await updateGate.evaluate()
         }
         .onChange(of: firstRun.isComplete) { _, complete in
@@ -67,9 +66,9 @@ struct DriftRootView: View {
                 startLiveDetection()
                 drainShareInbox()
                 // The gate re-checks on every return to the
-                // foreground (Grace, 2026-11-30): a nightly that was
-                // left running while a newer build landed locks
-                // instead of carrying on.
+                // foreground (Grace, 2026-11-30): a build that was
+                // left running while a newer one landed on its line
+                // locks instead of carrying on.
                 Task { await updateGate.evaluate() }
                 // Coming back to the app: re-read the device rather than
                 // trusting the snapshot (it may have rebooted or been
@@ -218,9 +217,8 @@ struct DriftRootView: View {
         }
         // The forced-update lock (Grace, 2026-11-30): above
         // everything else in the root, flash cover included — a
-        // nightly build with no confirmed-latest verdict shows the
-        // lock screen and nothing else. Never engages on the
-        // release line.
+        // build with no confirmed-latest verdict on its line shows
+        // the lock screen and nothing else.
         .overlay {
             if updateGate.coversApp {
                 UpdateLockView()

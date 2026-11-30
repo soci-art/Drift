@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The forced-update lock screen (Grace, 2026-11-30): what a
-/// nightly build shows instead of the app whenever `UpdateGate`
-/// has not confirmed it is the latest build on its line. Two ways
+/// The forced-update lock screen (Grace, 2026-11-30): what the
+/// app shows instead of its pages whenever `UpdateGate` has not
+/// confirmed the build is the latest on its line. Two ways
 /// forward: re-check, or the update page — the one page the lock
 /// lets through, presented here as a sheet over the lock (the
 /// same `AppUpdateView` the Settings tab pushes).
@@ -21,7 +21,7 @@ struct UpdateLockView: View {
                         .controlSize(.large)
                     Text("正在确认版本…")
                         .font(.headline)
-                    Text("预发行版每次打开都要先联网确认是最新版。")
+                    Text("每次打开都要先联网确认是最新版。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -31,7 +31,7 @@ struct UpdateLockView: View {
                         .foregroundStyle(.secondary)
                     Text("有新版，先更新")
                         .font(.title3.weight(.semibold))
-                    Text("预发行版有新版 Drift \(checker.latest?.displayVersion ?? "")，更新到最新版再用。")
+                    Text("有新版 Drift \(checker.latest?.displayVersion ?? "")，更新到最新版再用。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -42,12 +42,12 @@ struct UpdateLockView: View {
                         .foregroundStyle(.secondary)
                     Text("还没确认版本")
                         .font(.title3.weight(.semibold))
-                    Text("没查到版本信息。预发行版要先联网确认是最新版才能用，检查网络后再试一次。")
+                    Text("没查到版本信息。要先联网确认是最新版才能用，检查网络后再试一次。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     buttons
-                case .open, .inactive:
+                case .open:
                     EmptyView()
                 }
             }
