@@ -266,6 +266,27 @@ enum LogPackage {
                 try archive.addEntry(with: file.lastPathComponent, fileURL: file)
             }
         }
+        // 内核数据库备份：`Documents/PosterBoard/KernelDirectDatabaseBackups`
+        // 里最多 keepCount 份（每份 sqlite＋wal＋shm，约 290 KB）。这是内核直刷
+        // 唯一留下的商店原样副本，卸载 App 就没了，而它过去既不在「打包分享」里、
+        // 也只能靠「文件」App 翻容器才拿得到。记录包里带上它，用户点一次就能交出来。
+        var backupFiles = 0
+        for directory in KernelDirectBackups.directories() {
+            let folder = "PosterBoard/KernelDirectDatabaseBackups/\(directory.lastPathComponent)"
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+                let path = directory.path + "/" + name
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                      !isDirectory.boolValue else { continue }
+                try archive.addEntry(with: "\(folder)/\(name)",
+                                     fileURL: URL(fileURLWithPath: path))
+                backupFiles += 1
+            }
+        }
+        if backupFiles == 0 {
+            missing.append("PosterBoard/KernelDirectDatabaseBackups（这台机器没有内核数据库备份）")
+        }
+
         if !missing.isEmpty || !truncated.isEmpty {
             var text = ""
             if !missing.isEmpty {
