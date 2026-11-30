@@ -855,10 +855,14 @@ struct DriftHomeView: View {
     /// ending it is the user's swipe — the copy says exactly that.
     private func openPosterBoard() {
         Task {
-            let opened = await MainActor.run { PosterBoardLaunch.open() }
-            statusLine = opened
-                ? "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
-                : "请打开锁定屏幕壁纸选择器来刷新 PosterBoard；如果壁纸未出现，请在应用切换器里上滑结束 PosterBoard 后重试。"
+            let launch = await PosterBoardLaunch.bringToFront()
+            if launch.opened && !launch.viaSettingsOnly {
+                statusLine = "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
+            } else if launch.viaSettingsOnly {
+                statusLine = "已打开「设置 → 墙纸」。回到桌面后，在应用切换器里上滑结束 PosterBoard。"
+            } else {
+                statusLine = "系统没有让 App 直接打开 PosterBoard。请打开「设置 → 墙纸」再返回，或点「注销」。"
+            }
         }
     }
 
