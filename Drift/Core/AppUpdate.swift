@@ -197,9 +197,16 @@ final class AppUpdateChecker: ObservableObject {
            let assetURL = URL(string: download) else {
             throw URLError(.cannotParseResponse)
         }
+        // Build number (Grace, 2026-11-30): the workflow stamps it
+        // into the release body (`<!-- drift-release: … -->`), because
+        // the formal asset name stays build-less; the asset-name
+        // parse (#224) remains as a fallback for any release whose
+        // asset name does carry the build.
+        let stamp = Self.releaseStamp(in: notes)
+        let stampedBuild = stamp.flatMap { $0.version == version ? $0.build : nil }
         return ReleaseInfo(version: version,
-                           build: Self.buildNumber(fromAssetName: name, version: version),
-                           notes: notes, dateLine: dateLine, assetName: name,
+                           build: stampedBuild ?? Self.buildNumber(fromAssetName: name, version: version),
+                           notes: Self.strippingReleaseStamp(notes), dateLine: dateLine, assetName: name,
                            assetSize: asset["size"] as? Int ?? 0, directURL: assetURL)
     }
 
@@ -235,6 +242,33 @@ final class AppUpdateChecker: ObservableObject {
     /// reader (the announcement) should see.
     nonisolated static func strippingAlphaStamp(_ body: String) -> String {
         guard let start = body.range(of: "<!-- drift-alpha:"),
+              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
+        else { return body }
+        return (String(body[..<start.lowerBound]) + String(body[end.upperBound...]))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The machine-readable stamp the formal workflow appends to
+    /// the formal release body on every publish:
+    /// `<!-- drift-release: 3.4.3 9 -->` (version, then build). The
+    /// formal asset name stays build-less (Grace's rule), so this
+    /// stamp is the only place a formal check can learn what the
+    /// current formal build actually is — the same mechanism the
+    /// nightly and alpha lines already use.
+    nonisolated static func releaseStamp(in body: String) -> (version: String, build: Int)? {
+        guard let start = body.range(of: "<!-- drift-release:"),
+              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
+        else { return nil }
+        let parts = body[start.upperBound..<end.lowerBound]
+            .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" })
+        guard parts.count == 2, let build = Int(parts[1]) else { return nil }
+        return (String(parts[0]), build)
+    }
+
+    /// The formal body with the stamp removed — what a human
+    /// reader (the announcement) should see.
+    nonisolated static func strippingReleaseStamp(_ body: String) -> String {
+        guard let start = body.range(of: "<!-- drift-release:"),
               let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
         else { return body }
         return (String(body[..<start.lowerBound]) + String(body[end.upperBound...]))

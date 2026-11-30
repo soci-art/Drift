@@ -169,8 +169,9 @@ enum AppAnnouncement {
             // which is the date the announcement header should show.
             date = assetDate
         }
-        return Notes(body: AppUpdateChecker.strippingAlphaStamp(
-                        AppUpdateChecker.strippingNightlyStamp(body)), dateLine: date)
+        return Notes(body: AppUpdateChecker.strippingReleaseStamp(
+                        AppUpdateChecker.strippingAlphaStamp(
+                        AppUpdateChecker.strippingNightlyStamp(body))), dateLine: date)
     }
 
     /// Shared with the update checker, which parses the same
