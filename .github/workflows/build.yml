@@ -60,21 +60,8 @@ jobs:
             PREV_BUILD=0
             if gh release view "v$VERSION" >/dev/null 2>&1; then
               PREV_DIR="$(mktemp -d)"
-              # Asset name (Grace, 2026-11-30): the formal asset now
-              # carries its build (Drift-<version>-<build>-unsigned.ipa)
-              # so the in-app checker can detect same-version build
-              # updates. Releases published before the rename ship the
-              # build-less name, so try the build-carrying glob first,
-              # then the legacy exact name.
-              PREV_IPA=""
-              if gh release download "v$VERSION" --pattern "Drift-$VERSION-*-unsigned.ipa" --dir "$PREV_DIR" 2>/dev/null; then
-                PREV_IPA="$(ls "$PREV_DIR"/*.ipa 2>/dev/null | head -1)"
-              fi
-              if [ -z "$PREV_IPA" ] && gh release download "v$VERSION" --pattern "Drift-$VERSION-unsigned.ipa" --dir "$PREV_DIR" 2>/dev/null; then
-                PREV_IPA="$PREV_DIR/Drift-$VERSION-unsigned.ipa"
-              fi
-              if [ -n "$PREV_IPA" ]; then
-                PREV_BUILD="$(python3 - "$PREV_IPA" <<'PYEOF'
+              if gh release download "v$VERSION" --pattern "Drift-$VERSION-unsigned.ipa" --dir "$PREV_DIR" 2>/dev/null; then
+                PREV_BUILD="$(python3 - "$PREV_DIR/Drift-$VERSION-unsigned.ipa" <<'PYEOF'
           import plistlib, sys, zipfile
           z = zipfile.ZipFile(sys.argv[1])
           name = [n for n in z.namelist() if n.endswith(".app/Info.plist")][0]
@@ -210,18 +197,14 @@ jobs:
       # Publish the formal release for this version tag. The tag and
       # asset name come from MARKETING_VERSION in project.yml (validated
       # against the tag above), so a release cannot advertise a version
-      # the binary does not carry. The asset name carries the build
-      # number (Drift-<version>-<build>-unsigned.ipa) so the in-app
-      # update checker can detect same-version build updates (Grace,
-      # 2026-11-30; supersedes her 2026-11-13 build-less-name rule,
-      # under which the checker could only compare versions). Notes
-      # come from RELEASE-NOTES-<version>.md when that file is present,
-      # else from the annotated tag's message, else a one-line default.
-      # Re-running on an existing release replaces the IPA in place and
-      # refreshes title and notes, as the previous flow did; any other
-      # IPA asset left on the release (such as the old build-less name
-      # from before the rename) is removed, so the release always ships
-      # exactly one IPA.
+      # the binary does not carry. The asset name is the version alone,
+      # no build number (Grace's rule of 2026-11-13, first applied to
+      # 3.2.2): the in-app update checker tolerates a build-less name and
+      # falls back to comparing versions. Notes come from
+      # RELEASE-NOTES-<version>.md when that file is present, else from
+      # the annotated tag's message, else a one-line default. Re-running
+      # on an existing release replaces the IPA in place and refreshes
+      # title and notes, as the previous flow did.
       - name: Publish unsigned IPA to Releases
         if: github.event_name == 'push'
         shell: bash
@@ -232,7 +215,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          ASSET="build/Drift-$VERSION-$BUILD-unsigned.ipa"
+          ASSET="build/Drift-$VERSION-unsigned.ipa"
           cp build/Drift.ipa "$ASSET"
           if [ -f "RELEASE-NOTES-$VERSION.md" ]; then
             NOTES="$(cat "RELEASE-NOTES-$VERSION.md")"
@@ -243,19 +226,17 @@ jobs:
               NOTES="Drift $VERSION formal release, build $BUILD. Published automatically from the version tag."
             fi
           fi
+          # Machine-readable stamp for the in-app checker, same shape
+          # as the nightly/alpha body stamps: the formal asset name
+          # stays build-less (Grace's rule), so the build number
+          # travels in the release body instead (Grace, 2026-11-30).
+          # Appended here, at publish time, so the notes file in the
+          # repo never carries it and re-runs cannot stack stamps.
+          NOTES="${NOTES}
+
+<!-- drift-release: ${VERSION} ${BUILD} -->"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
-            # Keep exactly one IPA on the release: drop any stale IPA
-            # asset whose name differs (the pre-rename build-less one).
-            for stale in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
-              case "$stale" in
-                Drift-*.ipa)
-                  if [ "$stale" != "$(basename "$ASSET")" ]; then
-                    gh release delete-asset "$TAG" "$stale" || true
-                  fi
-                  ;;
-              esac
-            done
             gh release edit "$TAG" --title "Drift $VERSION" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "$ASSET" \
