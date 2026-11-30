@@ -173,8 +173,8 @@ struct VideoFramingView: View {
                                 + "\(String(format: "%.1f", offsetDoc.width)), "
                                 + "\(String(format: "%.1f", offsetDoc.height)))")
                         })
+                .onChange(of: geo.size) { _, _ in synchronizeRuler() }
             }
-            .onChange(of: geo.size) { _, _ in synchronizeRuler() }
             VStack {
                 HStack {
                     Button("取消") {
