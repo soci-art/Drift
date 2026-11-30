@@ -23,6 +23,9 @@ struct PosterBoardManagerView: View {
     @State private var repairing = false
     @State private var confirmRepair = false
     @State private var repairCount = 0
+    @State private var cleaning = false
+    @State private var confirmClean = false
+    @State private var cleanCount = 0
     @State private var selected: Set<String> = []
     @State private var deleting = false
     @State private var confirmDelete = false
@@ -129,6 +132,13 @@ struct PosterBoardManagerView: View {
                         Label(repairing ? "正在检查登记…" : "修复异常登记", systemImage: "bandage")
                     }
                     .disabled(repairing || loading)
+                    Button {
+                        Task { await runClean(dryRun: true) }
+                    } label: {
+                        Label(cleaning ? "正在检查失效登记…" : "清理失效登记",
+                              systemImage: "rectangle.stack.badge.minus")
+                    }
+                    .disabled(cleaning || loading)
                 }
                 Button(role: .destructive) {
                     confirmDelete = true
@@ -171,6 +181,15 @@ struct PosterBoardManagerView: View {
                           actions: [
                             DriftSheetAction("清理", destructive: true) {
                                 Task { await runRepair(dryRun: false) }
+                            },
+                          ])
+        .driftActionSheet(isPresented: $confirmClean, title: "清理这些失效登记？",
+                          message: "将删除 \(cleanCount) 条「记录还在、文件已经不在」的壁纸登记，"
+                            + "跨 poster / posterRoleMembership / posterAttributes 三张表。"
+                            + "这些壁纸的文件本来就不存在，不会丢任何还在的壁纸；删除在同一事务里，失败整体回滚。",
+                          actions: [
+                            DriftSheetAction("清理", destructive: true) {
+                                Task { await runClean(dryRun: false) }
                             },
                           ])
         .alert(item: $notice) { item in
@@ -343,6 +362,24 @@ struct PosterBoardManagerView: View {
         if dryRun, outcome.removed > 0 {
             repairCount = outcome.removed
             confirmRepair = true
+            return
+        }
+        notice = ManagerNotice(title: outcome.title,
+                               message: outcome.message,
+                               offersRefresh: false)
+    }
+
+    /// 「清理失效登记」：记录还在、文件已经不在的那些；先演练报数，确认后才真删。
+    private func runClean(dryRun: Bool) async {
+        guard !cleaning else { return }
+        cleaning = true
+        defer { cleaning = false }
+        let outcome = await PosterBoardManagement.cleanKernelOrphans(dryRun: dryRun) { line in
+            DriftEngine.shared.log(line)
+        }
+        if dryRun, outcome.removed > 0 {
+            cleanCount = outcome.removed
+            confirmClean = true
             return
         }
         notice = ManagerNotice(title: outcome.title,
