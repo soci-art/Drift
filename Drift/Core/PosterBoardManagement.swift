@@ -347,6 +347,10 @@ enum PosterBoardManagement {
         let packageName: String
         let generation: Int
         let containerPath: String
+        /// `configurations`（已安装）或 `descriptors`（画廊）。隧道/本机
+        /// 两条通道目前只列 descriptors，所以默认值就是它；内核通道会把
+        /// 真实通道带上来，删除时按同一条通道删。
+        var channel: String = "descriptors"
     }
 
     /// Load the descriptors currently in the store, choosing the source by
@@ -366,6 +370,96 @@ enum PosterBoardManagement {
         let minor = parts.count > 1 ? parts[1] : 0
         if minor != 3 { return minor > 3 }
         return !build.isEmpty && build >= "24C5049d"
+    }
+
+    /// 内核通道下的只读取证：商店树 + 布局 + 库内计数（2026-11-30 个案）。
+    ///
+    /// 扫描归零时唯一能定性的一步：树里 `descriptors` 和 `configurations`
+    /// 各有几个条目、库里还剩多少行、有没有非 UUID 的标识。整条路径只读，
+    /// 不写任何文件、不改任何行；探针没通过就只回报原因。
+    static func diagnoseKernelStore(
+        log: @escaping @Sendable (String) -> Void
+    ) async -> (title: String, message: String) {
+        guard let store = await kernelStore(log: log) else {
+            return ("诊断没跑成",
+                    "内核探针没有通过，商店路径拿不到。具体原因看管理页日志里 [管理页内核] 开头的行。")
+        }
+        let generation = store.structureVersions.sorted(by: >).first ?? 61
+        let dump = KernelDirectStoreDump.runDiagnostic(container: store.containerPath,
+                                                       store: store.storePath,
+                                                       log: log)
+        let summary = KernelDirectStoreInspection.summary(store: store.storePath,
+                                                          generation: generation,
+                                                          log: log)
+        let exported = KernelDirectStoreInspection.copyDatabaseFamily(store: store.storePath,
+                                                                      generation: generation,
+                                                                      log: log)
+        var lines: [String] = []
+        lines.append("商店：\(store.storePath)")
+        lines.append("结构版本：\(generation)")
+        lines.append("文件树：\(dump.treeEntries) 条")
+        if let summary {
+            lines.append("库：poster \(summary.counts.posters) 行，integrity \(summary.integrity)")
+            if summary.malformed.isEmpty {
+                lines.append("登记：全部是合法 UUID")
+            } else {
+                lines.append("登记：\(summary.malformed.count) 个非 UUID 标识，可用「修复异常登记」清掉")
+            }
+        } else {
+            lines.append("库：打不开，这次只留下文件树")
+        }
+        if exported != nil {
+            lines.append("当前库已复制进 App 容器，点「打包分享记录」可以一起带走。")
+        }
+        lines.append("完整清单在日志里（[商店转储] / [商店诊断] 开头的行）。")
+        return ("诊断完成", lines.joined(separator: "\n"))
+    }
+
+    /// 「修复异常登记」的结果：给弹窗用的一句话 + 本次清掉几条。
+    struct KernelRepairOutcome {
+        let title: String
+        let message: String
+        let removed: Int
+    }
+
+    /// 清掉商店库里结构性非法的登记（UUID 位置上不是 UUID 的行）。
+    ///
+    /// `dryRun` 只报数、不落盘：管理页先用它问用户"要不要清"，确认后再跑一次
+    /// 真删。所有判断和事务边界都在 `KernelDirectStoreRepair` 里，这一层只负责
+    /// 拿商店路径和把结果翻成人话。
+    static func repairKernelStore(
+        dryRun: Bool,
+        log: @escaping @Sendable (String) -> Void
+    ) async -> KernelRepairOutcome {
+        guard let store = await kernelStore(log: log) else {
+            return KernelRepairOutcome(title: "修复没跑成",
+                                       message: "内核探针没有通过，商店路径拿不到。原因看日志里 [管理页内核] 开头的行。",
+                                       removed: 0)
+        }
+        let generation = store.structureVersions.sorted(by: >).first ?? 61
+        guard let report = KernelDirectStoreRepair.removeMalformedRegistrations(
+            store: store.storePath,
+            generation: generation,
+            dryRun: dryRun,
+            log: log
+        ) else {
+            return KernelRepairOutcome(title: "没有可清的登记",
+                                       message: "库里没有非 UUID 的标识，或者这次修复被拒绝（原因在日志 [商店修复] 行里）。",
+                                       removed: 0)
+        }
+        if dryRun {
+            let names = report.removed.map { "「\($0)」" }.joined(separator: "、")
+            return KernelRepairOutcome(title: "找到 \(report.removed.count) 个非法标识",
+                                       message: names + "。清理只删这些标识在三张表里的行，不动任何正常壁纸。",
+                                       removed: report.removed.count)
+        }
+        let lines = [
+            "清掉 \(report.removed.count) 个非法标识。",
+            "poster \(report.postersBefore) → \(report.postersAfter) 行，integrity_check=\(report.integrityAfter)。",
+            "接下来：完全关掉 PosterBoard（或在应用切换器里上滑结束），再打开锁定屏幕壁纸选择器看是否恢复；在这之前不要再刷新包。",
+        ]
+        return KernelRepairOutcome(title: "已清理", message: lines.joined(separator: "\n"),
+                                   removed: report.removed.count)
     }
 
     /// and an optional reason when nothing could be enumerated.
@@ -431,7 +525,8 @@ enum PosterBoardManagement {
                     name: item.name,
                     packageName: item.packageName,
                     generation: item.generation,
-                    containerPath: store.containerPath)
+                    containerPath: store.containerPath,
+                    channel: item.channel)
             }
             return (entries, "内核", nil)
         }
@@ -595,12 +690,13 @@ enum PosterBoardManagement {
                 provider: entry.provider,
                 uuid: entry.uuid,
                 generation: entry.generation,
+                channel: entry.channel,
                 log: log
             )
             let normalizedStorePath = store.storePath.hasSuffix("/")
                 ? String(store.storePath.dropLast()) : store.storePath
             let path = normalizedStorePath
-                + "/\(entry.generation)/Extensions/\(entry.provider)/descriptors/\(entry.uuid)"
+                + "/\(entry.generation)/Extensions/\(entry.provider)/\(entry.channel)/\(entry.uuid)"
             guard !FileManager.default.fileExists(atPath: path) else {
                 throw DriftError("内核删除后仍能看到描述符目录，没有确认删除。")
             }

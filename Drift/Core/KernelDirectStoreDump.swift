@@ -148,6 +148,80 @@ enum KernelDirectStoreDump {
                       treeEntries: treeCount)
     }
 
+    // MARK: - Diagnostic (只读，不写壁纸)
+
+    /// 不写壁纸也能跑的取证转储（2026-11-30 的 iOS 18.5 个案）。
+    ///
+    /// 与 `run(...)` 的区别只有三点：不受「本进程已转储过」的开关限制、
+    /// 先列布局（每个代际下每个 provider 的各条通道各有多少个条目），
+    /// 再走同一套递归树。管理页扫描归零时，这一节是唯一能区分
+    /// 「文件真没了」和「通道形状变了」的证据。
+    static func runDiagnostic(container: String,
+                              store: String,
+                              log: @escaping @Sendable (String) -> Void) -> Result {
+        lock.lock()
+        dumpedInThisProcess = true
+        lock.unlock()
+
+        let emit: @Sendable (String) -> Void = { line in
+            for piece in split(line) { log("[商店转储] \(piece)") }
+        }
+        let started = Date()
+        emit("诊断：容器 \(container)")
+        emit("诊断：商店 \(store)")
+        dumpLayout(store: store, emit: emit)
+        let count = dumpTree(store: store, emit: emit)
+        emit(String(format: "诊断结束：树条目 %d 个，耗时 %.2f 秒", count,
+                    Date().timeIntervalSince(started)))
+        return Result(systemSample: nil,
+                      systemSampleSource: "诊断转储",
+                      ourSamplePresent: false,
+                      treeEntries: count)
+    }
+
+    /// 每个代际、每个 provider 下的通道目录各有多少个子项。
+    ///
+    /// 已安装的壁纸在 `configurations`，画廊条目在 `descriptors`；只数
+    /// 其中一条通道，就会把「另一条还是满的」误读成「商店空了」。
+    private static func dumpLayout(store: String, emit: @Sendable (String) -> Void) {
+        let manager = FileManager.default
+        let generations = versionDirectories(store: store)
+        guard !generations.isEmpty else {
+            emit("布局：商店根目录下没有任何数字代际目录")
+            return
+        }
+        emit("布局：代际 \(generations.map(String.init).joined(separator: "、"))")
+        for version in generations {
+            let root = (store as NSString).appendingPathComponent("\(version)/Extensions")
+            let names = (try? manager.contentsOfDirectory(atPath: root)) ?? []
+            guard !names.isEmpty else {
+                emit("布局：\(version)/Extensions 读不出 provider（目录不存在或无权限）")
+                continue
+            }
+            emit("布局：\(version)/Extensions 有 \(names.count) 个 provider")
+            for provider in names.sorted() {
+                let base = (root as NSString).appendingPathComponent(provider)
+                let children = (try? manager.contentsOfDirectory(atPath: base)) ?? []
+                var parts: [String] = []
+                for channel in ["descriptors", "configurations", "staticdescriptors"] {
+                    guard children.contains(channel) else { continue }
+                    let channelPath = (base as NSString).appendingPathComponent(channel)
+                    let items = (try? manager.contentsOfDirectory(atPath: channelPath)) ?? []
+                    parts.append("\(channel)=\(items.count)")
+                }
+                let other = children.filter {
+                    !["descriptors", "configurations", "staticdescriptors"].contains($0)
+                }
+                var line = "布局：\(version)/\(provider) "
+                line += parts.isEmpty ? "（无通道目录）" : parts.joined(separator: " ")
+                if !other.isEmpty {
+                    line += " 其他=\(other.sorted().joined(separator: "、"))"
+                }
+                emit(line)
+            }
+        }
+    }
+
     // MARK: - Tree
 
     private static func dumpTree(store: String,
