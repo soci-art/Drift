@@ -232,9 +232,7 @@ jobs:
           # travels in the release body instead (Grace, 2026-11-30).
           # Appended here, at publish time, so the notes file in the
           # repo never carries it and re-runs cannot stack stamps.
-          NOTES="${NOTES}
-
-<!-- drift-release: ${VERSION} ${BUILD} -->"
+          NOTES="${NOTES}$(printf '\n\n<!-- drift-release: %s %s -->' "${VERSION}" "${BUILD}")"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
             gh release edit "$TAG" --title "Drift $VERSION" --notes "$NOTES" --latest
