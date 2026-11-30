@@ -168,6 +168,57 @@ enum KernelDirectStoreInspection {
         }
     }
 
+    // MARK: - 对账（库 ↔ 磁盘）
+
+    struct Reconcile {
+        /// 库里登记的壁纸条数。
+        let rows: Int
+        /// 磁盘上真实存在的壁纸目录数（两条通道合计）。
+        let files: Int
+        /// 有记录、没目录（这次个案里的 19 条）。
+        let rowsWithoutFiles: Int
+        /// 有目录、没记录（系统会自己补，但数量异常说明写入没登记）。
+        let filesWithoutRows: Int
+    }
+
+    /// 一行字说明商店当前是否自洽。只读，不写任何东西。
+    ///
+    /// 有了它，用户不必等到"设置壁纸进不去"才发现商店坏了——管理页打开时
+    /// 就能看到 `登记 / 目录 / 失效 / 未登记` 四个数。
+    static func reconcile(store: String,
+                          generation: Int,
+                          log: @escaping @Sendable (String) -> Void) -> Reconcile? {
+        guard let rows = registeredUUIDs(store: store, generation: generation) else { return nil }
+        let live = KernelDirectStoreRepair.liveUUIDs(store: store, generation: generation)
+        let rowSet = Set(rows.map { $0.lowercased() })
+        let rowsWithoutFiles = rowSet.subtracting(live).count
+        let filesWithoutRows = live.subtracting(rowSet).count
+        let result = Reconcile(rows: rowSet.count,
+                               files: live.count,
+                               rowsWithoutFiles: rowsWithoutFiles,
+                               filesWithoutRows: filesWithoutRows)
+        log("[商店对账] 登记 \(result.rows) · 目录 \(result.files) · "
+            + "失效登记 \(result.rowsWithoutFiles) · 未登记 \(result.filesWithoutRows)")
+        if result.rowsWithoutFiles > 0 {
+            log("[商店对账] 有 \(result.rowsWithoutFiles) 条记录找不到目录，"
+                + "系统打开壁纸选择器时可能整体失败；可在管理页执行「清理失效登记」。")
+        }
+        return result
+    }
+
+    /// 只读取出 `poster` 表里的全部 UUID；打不开返回 nil（区别于「表是空的」）。
+    static func registeredUUIDs(store: String, generation: Int) -> [String]? {
+        let path = databasePath(store: store, generation: generation)
+        var opened: OpaquePointer?
+        let status = sqlite3_open_v2(path, &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+        guard status == SQLITE_OK, let db = opened else {
+            if let opened { sqlite3_close(opened) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        return textColumn(db, "SELECT UUID FROM poster")
+    }
+
     // MARK: - SQLite helpers
 
     static func scalarText(_ db: OpaquePointer, _ sql: String) -> String? {

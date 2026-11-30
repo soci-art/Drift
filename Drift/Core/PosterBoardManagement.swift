@@ -462,6 +462,31 @@ enum PosterBoardManagement {
                                    removed: report.removed.count)
     }
 
+    /// 商店健康一句话（只读）：登记 / 目录 / 失效登记 / 未登记。
+    /// 管理页打开时挂在列表下面，用户不用等到"设置壁纸进不去"才发现商店坏了。
+    static func kernelHealth(
+        log: @escaping @Sendable (String) -> Void
+    ) async -> String? {
+        guard let store = await kernelStore(log: log) else { return nil }
+        let generation = store.structureVersions.sorted(by: >).first ?? 61
+        guard let result = KernelDirectStoreInspection.reconcile(
+            store: store.storePath,
+            generation: generation,
+            log: log
+        ) else { return nil }
+        var line = "商店状态：登记 \(result.rows) 条 · 目录 \(result.files) 个"
+        if result.rowsWithoutFiles > 0 {
+            line += " · 失效登记 \(result.rowsWithoutFiles) 条（可清理）"
+        }
+        if result.filesWithoutRows > 0 {
+            line += " · 未登记 \(result.filesWithoutRows) 个"
+        }
+        if result.rowsWithoutFiles == 0 && result.filesWithoutRows == 0 {
+            line += " · 库与磁盘一致"
+        }
+        return line
+    }
+
     /// 「清理失效登记」：库里还在、文件已经不在的壁纸记录。
     ///
     /// 判据是「数据库里的 UUID − 磁盘上的壁纸目录」。这类记录不是数据，
