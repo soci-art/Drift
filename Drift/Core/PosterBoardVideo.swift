@@ -302,6 +302,13 @@ enum PosterBoardVideo {
     /// document written for the current screen orientation, the player has a
     /// point size to fit against, so a rotated lock screen scales the same
     /// document instead of inventing one.
+    ///
+    /// `documentResizesToView` is on here as experiment B (2026-11-30): the
+    /// latest iPad log already wrote a 1194×834 document with the size keys
+    /// present and still zoomed, so the remaining hypothesis is that the
+    /// player ignores a fixed document and only fits when it is allowed to
+    /// resize to the view. Keep this the only change in the build so the
+    /// result is attributable.
     private static func indexXML(docWidth: Int, docHeight: Int) -> String {
         """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -313,7 +320,7 @@ enum PosterBoardVideo {
           <key>documentHeight</key>
           <real>\(docHeight)</real>
           <key>documentResizesToView</key>
-          <false/>
+          <true/>
           <key>scalesToFitInPlayer</key>
           <true/>
           <key>rootDocument</key>
