@@ -265,16 +265,26 @@ enum PosterBoardVideo {
                                                motionEffect: Bool) throws {
         let fm = FileManager.default
         let screenClass = metrics.logicalScreenClass
+        // Fix D: the skeleton's size declarations are written in the
+        // document's own units (pixels on iPad, points elsewhere —
+        // see `documentUnits`), so every plane's index and CAML root
+        // agree with the frame document `writeCAML` writes afterwards.
+        let units = Self.documentUnits(for: metrics)
+        let unitMetrics = PosterBoardScreenMetrics(width: units.width,
+                                                   height: units.height,
+                                                   scale: metrics.scale,
+                                                   idiom: metrics.idiom)
         for (relative, data) in PosterBoardResources.videoLoopDescriptor.sorted(by: { $0.key < $1.key }) {
             let newRelative = relative.replacingOccurrences(of: legacyScreenClass,
                                                             with: screenClass)
             var newData = data
             if relative.hasSuffix("/index.xml") {
                 // Fix C (Grace, 2026-11-29): every plane's index is
-                newData = Data(Self.indexXML(docWidth: metrics.width,
-                                             docHeight: metrics.height).utf8)
+                newData = Data(Self.indexXML(docWidth: units.width,
+                                             docHeight: units.height,
+                                             pixels: units.pixels).utf8)
             } else if relative.hasSuffix("/main.caml") {
-                newData = try rewriteRootCAML(data, metrics: metrics)
+                newData = try rewriteRootCAML(data, metrics: unitMetrics)
             } else if relative == "versions/1/com.apple.posterkit.provider.instance.renderingConfiguration.plist" {
                 // The bundled copy allows both system effects. The
                 // page's switches decide instead (Grace, 2026-11-28):
@@ -295,22 +305,33 @@ enum PosterBoardVideo {
 
     /// The `index.xml` a video product carries.
     ///
-    /// It declares the document in points and asks the player to scale it to
+    /// It declares the document size and asks the player to scale it to
     /// fit. The earlier minimal form dropped those keys; the CAML root bounds
     /// remained the only document record, and on iPad the lock screen then
     /// fell back to the display scale (the field 2.1–2.3× zoom). With the
     /// document written for the current screen orientation, the player has a
-    /// point size to fit against, so a rotated lock screen scales the same
+    /// size to fit against, so a rotated lock screen scales the same
     /// document instead of inventing one.
     ///
-    /// `documentResizesToView` is on here as experiment B (2026-11-30): the
-    /// latest iPad log already wrote a 1194×834 document with the size keys
-    /// present and still zoomed, so the remaining hypothesis is that the
-    /// player ignores a fixed document and only fits when it is allowed to
-    /// resize to the view. Keep this the only change in the build so the
-    /// result is attributable.
-    private static func indexXML(docWidth: Int, docHeight: Int) -> String {
-        """
+    /// `documentResizesToView` was turned on as experiment B (2026-11-30):
+    /// the hypothesis was that the player ignores a fixed document and only
+    /// fits when it is allowed to resize to the view. It was falsified the
+    /// same evening (iPad14,8 on formal 3.4.4 build 2, fresh landscape
+    /// decode, registered 1/1, still zoomed ≈1.55× by screenshot
+    /// measurement). The key stays on because the working reference
+    /// (Pocket-Poster) ships it on too; the variable under test is the
+    /// coordinate space, not this key.
+    ///
+    /// Fix D (Grace, 2026-11-30): with `pixels` set, the declared size is
+    /// the document's pixel size and `unitsInPixelsInPlayer` says so —
+    /// the whole document (this index, the CAML roots, the frame layer)
+    /// is written in pixels instead of points. See `documentUnits`.
+    private static func indexXML(docWidth: Int, docHeight: Int,
+                                 pixels: Bool = false) -> String {
+        let units = pixels
+            ? "          <key>unitsInPixelsInPlayer</key>\n          <true/>\n"
+            : ""
+        return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         <plist version="1.0">
@@ -323,11 +344,33 @@ enum PosterBoardVideo {
           <true/>
           <key>scalesToFitInPlayer</key>
           <true/>
-          <key>rootDocument</key>
+        \(units)          <key>rootDocument</key>
           <string>main.caml</string>
         </dict>
         </plist>
         """
+    }
+
+    /// The units a video document is written in for this screen.
+    ///
+    /// iPhone documents stay in points: that layout is field-proven on
+    /// every iPhone report. iPad documents switch to pixels (fix D,
+    /// Grace, 2026-11-30): the point-written iPad document has now been
+    /// zoomed by the lock screen through five falsified variants (fix A
+    /// scales-to-fit off, fix B point frame layer, fix C minimal index,
+    /// orientation-following document, experiment B resize-to-view),
+    /// while the working iPad video reference (Pocket-Poster) declares
+    /// its document in the video's pixel size with
+    /// `unitsInPixelsInPlayer` on. The pixel document is the point
+    /// document multiplied by the display scale throughout — same
+    /// composition, different coordinate space — so a falsification
+    /// here closes the coordinate-space question itself.
+    private static func documentUnits(for metrics: PosterBoardScreenMetrics)
+        -> (width: Int, height: Int, pixels: Bool) {
+        guard metrics.idiom == "ipad" else {
+            return (metrics.width, metrics.height, false)
+        }
+        return (metrics.width * metrics.scale, metrics.height * metrics.scale, true)
     }
 
     private static func rewriteRootCAML(_ data: Data,
@@ -376,9 +419,38 @@ enum PosterBoardVideo {
                   let height = dict["documentHeight"] as? NSNumber else {
                 continue
             }
-            sizes.append((Int(width.doubleValue.rounded()), Int(height.doubleValue.rounded())))
+            var w = Int(width.doubleValue.rounded())
+            var h = Int(height.doubleValue.rounded())
+            // Fix D products declare the document in pixels (see
+            // `documentUnits`); the gates that consume these sizes
+            // compare against the screen in points, so a pixel
+            // declaration is converted back with the scale the
+            // product's own screen class names in its paths.
+            if (dict["unitsInPixelsInPlayer"] as? NSNumber)?.boolValue == true,
+               let scale = Self.screenClassScale(in: url), scale > 0 {
+                w = Int((Double(w) / Double(scale)).rounded())
+                h = Int((Double(h) / Double(scale)).rounded())
+            }
+            sizes.append((w, h))
         }
         return sizes
+    }
+
+    /// The display scale a product's screen class names in its own
+    /// paths (`1180w-820h@2x~ipad`), or nil when no path component
+    /// carries a class.
+    private static func screenClassScale(in url: URL) -> Int? {
+        for component in url.pathComponents {
+            guard let range = component.range(
+                of: #"@([0-9]+)x~"#, options: .regularExpression) else {
+                continue
+            }
+            let digits = component[range].dropFirst().dropLast(2)
+            if let scale = Int(digits) {
+                return scale
+            }
+        }
+        return nil
     }
 
     /// A stored document size vs. the current screen, with the iPad
@@ -562,6 +634,15 @@ enum PosterBoardVideo {
         // reproduce it exactly, and a caller wanting travel passes more.
         let docWidth = metrics.width
         let docHeight = metrics.height
+        // Fix D (see `documentUnits`): the document is published in
+        // its own units — pixels on iPad, points elsewhere. Every
+        // geometry below is computed in points first (the cover, the
+        // framing, the centres all live on the point ruler the user
+        // framed against) and multiplied by `unitScale` only at the
+        // moment it is written into the CAML / index, so the composed
+        // picture is identical in either space.
+        let units = Self.documentUnits(for: metrics)
+        let unitScale = units.pixels ? Double(metrics.scale) : 1
         // Frames are stored at the document's own pixel size at most
         // (Grace, 2026-11-28): a frame larger than the screen can
         // never be shown sharper than the screen, but the lock-screen
@@ -628,9 +709,10 @@ enum PosterBoardVideo {
         // geometry.
         let layerWidth = Double(frameWidth) * layerScale
         let layerHeight = Double(frameHeight) * layerScale
-        var caml = Self.videoCAMLHeader(docWidth: docWidth, docHeight: docHeight,
-                                        layerWidth: layerWidth, layerHeight: layerHeight,
-                                        centerX: centerX, centerY: centerY,
+        var caml = Self.videoCAMLHeader(docWidth: units.width, docHeight: units.height,
+                                        layerWidth: layerWidth * unitScale,
+                                        layerHeight: layerHeight * unitScale,
+                                        centerX: centerX * unitScale, centerY: centerY * unitScale,
                                         layerName: layerName,
                                         calculationMode: calculationMode,
                                         duration: duration,
@@ -658,15 +740,27 @@ enum PosterBoardVideo {
         caml += Self.videoCAMLFooter()
         try caml.write(to: caDirectory.appendingPathComponent("main.caml"),
                        atomically: true, encoding: .utf8)
-        log("  → main.caml: frame layer in points "
-            + "\(Self.camlNumber(layerWidth))×\(Self.camlNumber(layerHeight)) "
-            + "(fix B: no pixel transform layer)")
-        try Self.indexXML(docWidth: docWidth, docHeight: docHeight).write(
+        if units.pixels {
+            log("  → main.caml: frame layer in pixels "
+                + "\(Self.camlNumber(layerWidth * unitScale))×\(Self.camlNumber(layerHeight * unitScale)) "
+                + "(fix D: pixel-coordinate document)")
+        } else {
+            log("  → main.caml: frame layer in points "
+                + "\(Self.camlNumber(layerWidth))×\(Self.camlNumber(layerHeight)) "
+                + "(fix B: no pixel transform layer)")
+        }
+        try Self.indexXML(docWidth: units.width, docHeight: units.height,
+                          pixels: units.pixels).write(
             to: caDirectory.appendingPathComponent("index.xml"),
             atomically: true, encoding: .utf8)
-        log("  → index.xml: document \(docWidth)×\(docHeight) points, scale-to-fit")
-        log("  → \(written) frame(s), \(frameWidth)×\(frameHeight) frames in a \(docWidth)×\(docHeight) "
-            + "document, layer \(layerName) at scale \(String(format: "%.4f", layerScale)), "
+        if units.pixels {
+            log("  → index.xml: document \(units.width)×\(units.height) pixels, "
+                + "unitsInPixelsInPlayer, scale-to-fit")
+        } else {
+            log("  → index.xml: document \(docWidth)×\(docHeight) points, scale-to-fit")
+        }
+        log("  → \(written) frame(s), \(frameWidth)×\(frameHeight) frames in a \(units.width)×\(units.height) "
+            + "\(units.pixels ? "pixel" : "point") document, layer \(layerName) at scale \(String(format: "%.4f", layerScale)), "
             + "\(String(format: "%.2f", fps)) fps, "
             + "duration \(String(format: "%.3f", duration)) s")
     }
@@ -679,8 +773,10 @@ enum PosterBoardVideo {
         return String(format: "%.2f", value)
     }
 
-    /// The frame document's opening half in the point model (fix
-    /// B — see the note at the call site in `writeCAML`): root and
+    /// The frame document's opening half (fix B — see the note at
+    /// the call site in `writeCAML`): the geometry arrives in the
+    /// document's own units (points, or pixels under fix D) and is
+    /// written verbatim. Root and
     /// published wrapper exactly as the generated template writes
     /// them, then ONE plain frame layer whose bounds are the cover
     /// rect in points, carrying the first frame and the keyframe
