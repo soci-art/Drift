@@ -413,6 +413,32 @@ enum PosterBoardStore {
         return keys
     }
 
+    /// Every poster UUID the live database still lists.
+    ///
+    /// The kernel writer's duplicate-pack check used to trust the descriptor
+    /// folder alone; a folder can outlive its database row (the system drops
+    /// rows it does not understand), and then the pack is invisible in the
+    /// picker while every retry is skipped as "already in the store". This is
+    /// the read that closes that gap.
+    static func registeredPosterUUIDs(database: URL) throws -> Set<String> {
+        guard let db = open(database.path) else {
+            throw DriftError("无法打开 PosterBoard 数据库核对登记：\(database.path)")
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "SELECT UUID FROM poster", -1, &statement, nil) == SQLITE_OK else {
+            throw DriftError("查询 poster UUID 失败：\(String(cString: sqlite3_errmsg(db)))")
+        }
+        var uuids: Set<String> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let text = sqlite3_column_text(statement, 0) {
+                uuids.insert(String(cString: text))
+            }
+        }
+        return uuids
+    }
+
     /// Leaves the database declaring WAL with every committed page in the main
     /// file — the only shape the restore may ship.
     ///

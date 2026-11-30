@@ -679,6 +679,14 @@ final class DriftSession: ObservableObject {
         guard !selection.tendies.isEmpty || hasVideo else {
             return (false, "先选择要写入的壁纸包或视频。")
         }
+        // The video generator writes an iOS 26+ descriptor tree (index.xml /
+        // main.caml / Wallpaper.plist). The kernel route is open on 17/18,
+        // where that shape is not read; refuse the video before the kernel
+        // chain instead of writing a descriptor the system ignores.
+        if hasVideo,
+           (PosterBoard.compareVersion(WorseQueryEscape.processVersion, "26.0") ?? -1) < 0 {
+            return (false, "视频壁纸的描述文件是 iOS 26 起的格式，内核直刷在 iOS 17/18 上刷不了视频。先刷 .tendies 包，视频请用别的通道。")
+        }
         guard !selection.fullReset, selection.resetModes.isEmpty else {
             return (false, "内核直刷不处理壁纸商店重置任务。")
         }
@@ -694,10 +702,12 @@ final class DriftSession: ObservableObject {
         // Refuse container snapshots before the kernel probe: the kernel
         // writer only supports managed descriptor providers, not whole-store
         // packages. Give the user the actionable pack-page correction.
-        let containerPacks = selection.tendies.filter { $0.posterType == .container }
+        let containerPacks = selection.tendies.filter {
+            $0.posterType == .container || $0.isUnsafeContainer
+        }
         guard containerPacks.isEmpty else {
             let names = containerPacks.map(\.name).joined(separator: "、")
-            return (false, "「\(names)」是『容器』类型的包，这类包内核直刷写不了。"
+            return (false, "「\(names)」是『容器』类型的包（或带有整库快照），这类包内核直刷写不了。"
                 + "请到壁纸包页把它的出现位置改回『自动』，再刷一次。")
         }
 
@@ -753,20 +763,41 @@ final class DriftSession: ObservableObject {
         let inStore = Set(storeEntries.map {
             "\($0.provider)/\($0.uuid)/\($0.generation)"
         })
+        // A folder on disk is not proof PosterBoard still lists it: the system
+        // can drop the database row and leave the folder behind, and then the
+        // old check skipped the pack forever while the wallpaper never
+        // appeared. Require the row too, except on iOS 17.0 where this route
+        // deliberately publishes descriptors without writing rows.
+        let systemImportOnly = KernelDirectWriter.usesSystemImportOnly(
+            deviceVersion: WorseQueryEscape.processVersion)
+        var rowsByGeneration: [Int: Set<String>] = [:]
+        if !systemImportOnly {
+            for generation in Set(storeEntries.map(\.generation)) {
+                let database = URL(fileURLWithPath: storePath + "/\(generation)/"
+                    + PosterBoard.databaseFileName)
+                rowsByGeneration[generation] =
+                    (try? PosterBoardStore.registeredPosterUUIDs(database: database)) ?? []
+            }
+        }
         let journal = PosterBoardLocalReceipts.load()
         var skippedPacks: [String] = []
         var writeSelection = selection
         writeSelection.tendies = selection.tendies.filter { tendie in
             let packReceipts = journal.filter { $0.pack == tendie.name }
-            guard !packReceipts.isEmpty,
-                  packReceipts.allSatisfy({
-                      inStore.contains("\($0.extensionID)/\($0.folderName)/\($0.generation)")
-                  }) else { return true }
+            let stillPresent = packReceipts.allSatisfy { receipt -> Bool in
+                guard inStore.contains(
+                    "\(receipt.extensionID)/\(receipt.folderName)/\(receipt.generation)")
+                else { return false }
+                if systemImportOnly { return true }
+                return rowsByGeneration[receipt.generation]?
+                    .contains(receipt.folderName) == true
+            }
+            guard !packReceipts.isEmpty, stillPresent else { return true }
             skippedPacks.append(tendie.name)
             return false
         }
         if !skippedPacks.isEmpty {
-            DriftEngine.shared.log("[内核直刷] 防重复刷：\(skippedPacks.joined(separator: "、")) 已在商店里，本轮跳过")
+            DriftEngine.shared.log("[内核直刷] 防重复刷：\(skippedPacks.joined(separator: "、")) 的文件和数据库行都在，本轮跳过")
         }
         if writeSelection.tendies.isEmpty && !hasVideo {
             ApplyHistory.record(
@@ -832,7 +863,15 @@ final class DriftSession: ObservableObject {
                             structureVersions: report.structureVersions,
                             deviceVersion: WorseQueryEscape.processVersion,
                             generatedVideoDirectory: generatedVideoDirectory,
-                            log: { DriftEngine.shared.log($0) },
+                            log: { line in
+                                DriftEngine.shared.log(line)
+                                if line.contains("等待 5 秒确认") {
+                                    Task { @MainActor in
+                                        DriftSession.shared.flashStage =
+                                            "正在等待系统确认写入，大约 5 秒"
+                                    }
+                                }
+                            },
                             progress: { value in
                                 DriftEngine.shared.log(String(format: "[内核写入] 进度 %.0f%%", value))
                                 Task { @MainActor in
@@ -907,6 +946,27 @@ final class DriftSession: ObservableObject {
         } catch {
             if let generatedVideoDirectory {
                 try? FileManager.default.removeItem(at: generatedVideoDirectory)
+            }
+            // The database could have committed and the folders landed even
+            // though the delayed recheck failed. Journal the confirmed part so
+            // the management page can see and remove what is really in the
+            // store instead of leaving an invisible copy for the next run to
+            // duplicate.
+            if let partial = error as? KernelDirectWriter.PartialWriteFailure {
+                PosterBoardLocalReceipts.remember(
+                    partial.placed.map {
+                        PosterBoardLocalReceipts.KernelWrite(
+                            pack: $0.pack, extensionID: $0.extensionID,
+                            folderName: $0.folderName, numericID: $0.numericID,
+                            parent: $0.parent)
+                    },
+                    // Record every published folder, not only the ones the
+                    // delayed recheck could still see: a folder whose row the
+                    // system dropped is exactly the invisible copy this
+                    // journal exists for. Deleting a receipt whose folder is
+                    // already gone is a no-op.
+                    confirmed: Set(partial.placed.map(\.key)))
+                DriftEngine.shared.log("[内核直刷] 部分写入已登记回执：\(partial.placed.count) 个（复查确认 \(partial.confirmed.count) 个），管理页可见")
             }
             let message = error.localizedDescription
             DriftEngine.shared.log("内核直刷写入失败：\(message)")

@@ -211,7 +211,7 @@ enum KernelDirectProbe {
             if proc == 0 {
                 log("[内核探针] 脱沙盒重试跳过：没有可复用的 proc_self 指针")
             } else {
-                while !pastDeadline(chainDeadline) {
+                while !pastDeadline(locationDeadline) {
                     // access-style check only: no files are created or modified here.
                     let reportsWritable = FileManager.default.isWritableFile(atPath: located.store)
                     log("[内核探针] 重试前只读权限检查：Store \(reportsWritable ? "报告可写" : "报告不可写")")
@@ -225,12 +225,12 @@ enum KernelDirectProbe {
                     }
                     log("[内核探针] 脱沙盒重试 \(retryNumber)/3：只重新执行 sandbox_escape，不重打内核链")
                     guard let escapeCode = runEscapeWithDeadline(proc: proc,
-                                                                 deadline: chainDeadline,
+                                                                 deadline: locationDeadline,
                                                                  log: log) else {
                         log("[内核探针] 脱沙盒重试 \(retryNumber)/3 超时；本进程内核链标记为不可再次进入")
                         chainLock.lock(); chainFailedInThisProcess = true; chainLock.unlock()
-                        return timeoutReport(log: log, step: "5/5 脱沙盒重试", segment: "建链段",
-                                             seconds: chainTimeout, taintsChain: true)
+                        return timeoutReport(log: log, step: "5/5 脱沙盒重试", segment: "定位段",
+                                             seconds: locationTimeout, taintsChain: true)
                     }
                     log("[内核探针] 脱沙盒重试 \(retryNumber)/3 返回 \(escapeCode)；返回值不作硬门槛，立即重新自检")
                     probe = writeReadDelete(in: located.store, log: log)
@@ -243,8 +243,8 @@ enum KernelDirectProbe {
             }
         }
 
-        if probe.failure != nil, pastDeadline(chainDeadline) {
-            log("[内核探针] 5/5 建链段时限已到，不再做脱沙盒重试")
+        if probe.failure != nil, pastDeadline(locationDeadline) {
+            log("[内核探针] 5/5 定位段时限已到，不再做脱沙盒重试")
         }
         if let failure = probe.failure {
             log("[内核探针] 5/5 最终失败：\(failure)；本进程脱沙盒重试计数 \(escapeRetryCountForLog())/3")
