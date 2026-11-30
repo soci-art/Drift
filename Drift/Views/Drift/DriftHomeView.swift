@@ -838,13 +838,9 @@ struct DriftHomeView: View {
     private func openPosterBoard() {
         Task {
             let launch = await PosterBoardLaunch.bringToFront()
-            if launch.opened && !launch.viaSettingsOnly {
-                statusLine = "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
-            } else if launch.viaSettingsOnly {
-                statusLine = "已打开「设置 → 墙纸」。回到桌面后，在应用切换器里上滑结束 PosterBoard。"
-            } else {
-                statusLine = "系统没有让 App 直接打开 PosterBoard。请打开「设置 → 墙纸」再返回，或点「注销」。"
-            }
+            statusLine = launch.opened
+                ? "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
+                : "没能自动打开 PosterBoard。请手动打开它，再从应用切换器里上滑结束，然后检查锁定屏幕壁纸选择器。"
         }
     }
 

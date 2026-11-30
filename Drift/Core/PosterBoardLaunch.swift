@@ -5,32 +5,33 @@ import Darwin
 /// Bring PosterBoard to the foreground after a write, so the user can end it
 /// from the app switcher and have the wallpaper store reloaded.
 ///
+/// PosterBoard only — no fallback to the Settings wallpaper page. The local
+/// channel has been opening PosterBoard successfully on the same builds, so a
+/// failure here is about which launch API reached it, not about the system
+/// forbidding the launch outright.
+///
 /// The old implementation asked `LSApplicationWorkspace` once and returned its
 /// Boolean. On a real device that request is routinely refused — the call is a
 /// SpringBoard-internal one — and the Boolean means "request accepted", not
 /// "now in front", so the app could claim 已打开 while nothing moved. This
-/// version walks a short list of launch paths, waits after each one that is
-/// accepted, and checks whether Drift itself actually left the foreground
-/// (public API, so it cannot lie about who is in front).
+/// version walks a short list of launch paths and, after each request that is
+/// accepted, checks whether Drift itself actually left the foreground (public
+/// API, so it cannot lie about who is in front).
 enum PosterBoardLaunch {
     static let bundleID = "com.apple.PosterBoard"
 
     /// What the last attempt achieved, for the caller's wording.
     struct Outcome {
-        /// A launch request was accepted (or the switch was observed).
+        /// A launch request was accepted and the switch was observed (or, when
+        /// it could not be observed, the request went out on a path that has
+        /// been seen to work).
         let opened: Bool
-        /// The only thing that opened was the system wallpaper page, not
-        /// PosterBoard itself. The user still has to end PosterBoard.
-        let viaSettingsOnly: Bool
         /// One line for the log.
         let detail: String
     }
 
     private struct LaunchPath {
         let name: String
-        /// True when this path opens the system wallpaper page rather than
-        /// the PosterBoard app.
-        let opensSettings: Bool
         let run: @MainActor () -> Bool
     }
 
@@ -41,9 +42,7 @@ enum PosterBoardLaunch {
     /// prompt); the post-write flows use `bringToFront()`.
     @MainActor
     static func open() -> Bool {
-        // App launches only: a caller that gets `true` here is being told a
-        // launch request went out, and the settings page is not that.
-        for path in launchPaths() where !path.opensSettings {
+        for path in launchPaths() {
             if path.run() {
                 DriftEngine.shared.log("[打开] \(path.name)：请求已发出")
                 return true
@@ -55,52 +54,44 @@ enum PosterBoardLaunch {
     }
 
     /// Try every launch path until one visibly takes Drift out of the
-    /// foreground. A request that is accepted but cannot be confirmed still
-    /// counts as opened with a note; `false` is reserved for "every path was
-    /// refused", which is the only case where the caller must tell the user to
+    /// foreground. `false` is reserved for "no path even accepted the
+    /// request", which is the only case where the caller must tell the user to
     /// do it by hand.
     @MainActor
     static func bringToFront() async -> Outcome {
-        var acceptedApp: String?
-        var acceptedSettings: String?
+        var accepted: String?
 
         for path in launchPaths() {
-            // Once an app launch has been accepted, never fall through to the
-            // settings page: opening it would put the wrong screen in front
-            // of a PosterBoard that may already be there.
-            if path.opensSettings, acceptedApp != nil { continue }
-
-            let accepted = path.run()
-            DriftEngine.shared.log("[打开] \(path.name)：\(accepted ? "请求已发出" : "被拒绝")")
-            guard accepted else { continue }
-            if path.opensSettings {
-                if acceptedSettings == nil { acceptedSettings = path.name }
-            } else if acceptedApp == nil {
-                acceptedApp = path.name
-            }
+            let requested = path.run()
+            DriftEngine.shared.log("[打开] \(path.name)：\(requested ? "请求已发出" : "被拒绝")")
+            guard requested else { continue }
+            if accepted == nil { accepted = path.name }
 
             // Give SpringBoard a moment to perform the switch before deciding
             // this path did not work.
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             if leftForeground() {
-                DriftEngine.shared.log("[打开] 已离开前台（\(path.name)）"
-                    + (path.opensSettings ? "，打开的是设置墙纸页" : "，PosterBoard 应在前台"))
-                return Outcome(opened: true, viaSettingsOnly: path.opensSettings,
-                               detail: "\(path.name)：已切到前台")
+                DriftEngine.shared.log("[打开] 已离开前台（\(path.name)），PosterBoard 应在前台")
+                return Outcome(opened: true, detail: "\(path.name)：已切到前台")
             }
-            DriftEngine.shared.log("[打开] \(path.name) 请求被接受，但 Drift 仍在前台")
+            // A refused switch is sometimes a dropped first XPC request; ask
+            // the same API once more before moving on.
+            DriftEngine.shared.log("[打开] \(path.name) 请求被接受，但 Drift 仍在前台，重试一次")
+            if path.run() {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if leftForeground() {
+                    DriftEngine.shared.log("[打开] 重试后已离开前台（\(path.name)）")
+                    return Outcome(opened: true, detail: "\(path.name)：重试后已切到前台")
+                }
+            }
+            DriftEngine.shared.log("[打开] \(path.name) 重试后 Drift 仍在前台")
         }
 
-        if let acceptedApp {
-            return Outcome(opened: true, viaSettingsOnly: false,
-                           detail: "\(acceptedApp)：请求被接受，未观察到前台切换")
+        if let accepted {
+            return Outcome(opened: true,
+                           detail: "\(accepted)：请求被接受，未观察到前台切换")
         }
-        if let acceptedSettings {
-            return Outcome(opened: true, viaSettingsOnly: true,
-                           detail: "\(acceptedSettings)：已请求打开设置墙纸页")
-        }
-        return Outcome(opened: false, viaSettingsOnly: false,
-                       detail: "所有打开方式都被拒绝")
+        return Outcome(opened: false, detail: "所有打开方式都被拒绝")
     }
 
     // MARK: - Launch paths
@@ -109,28 +100,20 @@ enum PosterBoardLaunch {
     private static func launchPaths() -> [LaunchPath] {
         [
             // SpringBoard's own launch request. This is the one that actually
-            // moves another app in front; the LaunchServices call below only
-            // asks, and is refused for a third-party caller on modern builds.
-            LaunchPath(name: "SpringBoardServices", opensSettings: false) {
+            // moves another app in front; the LaunchServices calls below only
+            // ask, and are refused for a third-party caller on some builds.
+            LaunchPath(name: "SpringBoardServices") {
                 springBoardLaunch()
             },
-            LaunchPath(name: "LaunchServices", opensSettings: false) {
+            LaunchPath(name: "LaunchServices") {
                 launchServicesOpen()
             },
-            LaunchPath(name: "LaunchServices options", opensSettings: false) {
+            LaunchPath(name: "LaunchServices options") {
                 launchServicesOpenWithOptions()
             },
             // In case PosterBoard registers a URL scheme of its own.
-            LaunchPath(name: "posterboard://", opensSettings: false) {
+            LaunchPath(name: "posterboard://") {
                 openURL("posterboard://")
-            },
-            // Last resort: the wallpaper page, which is what makes PosterBoard
-            // reload its store anyway. Marked so the caller's wording says so.
-            LaunchPath(name: "设置墙纸页", opensSettings: true) {
-                openURL("App-prefs:root=Wallpaper")
-            },
-            LaunchPath(name: "设置墙纸页（旧 scheme）", opensSettings: true) {
-                openURL("prefs:root=WALLPAPER")
             },
         ]
     }
@@ -153,7 +136,8 @@ enum PosterBoardLaunch {
     }
 
     /// `-[LSApplicationWorkspace openApplicationWithBundleID:]`, kept from the
-    /// previous implementation: on some builds it is the one that works.
+    /// previous implementation: it is the call the local channel has been
+    /// opening PosterBoard with.
     @MainActor
     private static func launchServicesOpen() -> Bool {
         guard let workspace = launchServicesWorkspace() else { return false }

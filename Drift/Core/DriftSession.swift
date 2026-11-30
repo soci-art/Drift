@@ -596,14 +596,9 @@ final class DriftSession: ObservableObject {
             switch mode {
             case .worseQuery:
                 let launch = await PosterBoardLaunch.bringToFront()
-                let hint: String
-                if launch.opened && !launch.viaSettingsOnly {
-                    hint = "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
-                } else if launch.viaSettingsOnly {
-                    hint = "已打开「设置 → 墙纸」。回到桌面后，在应用切换器里上滑结束 PosterBoard，再检查锁定屏幕壁纸选择器。"
-                } else {
-                    hint = "系统没有让 App 直接打开 PosterBoard。请打开「设置 → 墙纸」再返回，或点下面的「注销」让壁纸生效。"
-                }
+                let hint = launch.opened
+                    ? "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
+                    : "没能自动打开 PosterBoard。请手动打开它，再从应用切换器里上滑结束，然后检查锁定屏幕壁纸选择器。"
                 if let effect {
                     return (true, "\(effect.headline)。\(hint)", effect)
                 }
@@ -904,14 +899,9 @@ final class DriftSession: ObservableObject {
                 packFiles: selection.tendies.map { $0.url.lastPathComponent },
                 logSliceText: RunLog.shared.recordSnapshot()
             )
-            let refreshHint: String
-            if launch.opened && !launch.viaSettingsOnly {
-                refreshHint = "已打开 PosterBoard，请在应用切换器里上滑结束它，它重新打开后就会读到新壁纸。"
-            } else if launch.viaSettingsOnly {
-                refreshHint = "已打开「设置 → 墙纸」。回到桌面后，在应用切换器里上滑结束 PosterBoard，它重新打开后就会读到新壁纸。"
-            } else {
-                refreshHint = "系统没有让 App 直接打开 PosterBoard。请打开「设置 → 墙纸」再返回，或点下面的「注销」让壁纸生效。"
-            }
+            let refreshHint = launch.opened
+                ? "已打开 PosterBoard，请在应用切换器里上滑结束它，它重新打开后就会读到新壁纸。"
+                : "没能自动打开 PosterBoard。请手动打开它，再从应用切换器里上滑结束，它重新打开后就会读到新壁纸。"
             let skipNote = skippedPacks.isEmpty ? "" : "另有 \(skippedPacks.count) 个包已在商店里，本轮跳过：\(skippedPacks.joined(separator: "、"))。"
             return (true, "内核直刷已写入 \(outcome.installedCount) 个描述符，写后核验：\(verification.summary)。\(skipNote)\(refreshHint) 也可以使用下方「注销」方式生效。")
         } catch {
