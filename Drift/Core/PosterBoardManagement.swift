@@ -462,6 +462,50 @@ enum PosterBoardManagement {
                                    removed: report.removed.count)
     }
 
+    /// 「清理失效登记」：库里还在、文件已经不在的壁纸记录。
+    ///
+    /// 判据是「数据库里的 UUID − 磁盘上的壁纸目录」。这类记录不是数据，
+    /// 删除不丢任何东西；系统按行找目录，撞到缺失的就会整体失败，
+    /// 所以清掉它们才可能让壁纸选择器重新打开。
+    static func cleanKernelOrphans(
+        dryRun: Bool,
+        log: @escaping @Sendable (String) -> Void
+    ) async -> KernelRepairOutcome {
+        guard let store = await kernelStore(log: log) else {
+            return KernelRepairOutcome(title: "清理没跑成",
+                                       message: "内核探针没有通过，商店路径拿不到。原因看日志里 [管理页内核] 开头的行。",
+                                       removed: 0)
+        }
+        let generation = store.structureVersions.sorted(by: >).first ?? 61
+        guard let report = KernelDirectStoreRepair.removeOrphanRegistrations(
+            store: store.storePath,
+            generation: generation,
+            dryRun: dryRun,
+            log: log
+        ) else {
+            return KernelRepairOutcome(title: "没有可清的失效登记",
+                                       message: "每一行都有对应的壁纸目录，或者这次清理被拒绝（原因在日志 [商店修复] 行里）。",
+                                       removed: 0)
+        }
+        if dryRun {
+            let sample = report.orphans.prefix(3).joined(separator: "、")
+            let more = report.orphans.count > 3 ? "…" : ""
+            return KernelRepairOutcome(title: "找到 \(report.orphans.count) 条失效登记",
+                                       message: "这些壁纸在商店里的记录还在，文件已经不在了（\(sample)\(more)）。"
+                                        + "清理只删这些记录，不动任何还在的壁纸。",
+                                       removed: report.orphans.count)
+        }
+        let lines = [
+            "清掉 \(report.orphans.count) 条失效登记。",
+            "数据库 \(report.postersBefore) → \(report.postersAfter) 行，"
+                + "integrity_check=\(report.integrityAfter)，剩余 \(report.remaining) 条。",
+            "接下来：把 PosterBoard 从应用切换器上滑关掉，再打开「设置 → 墙纸」看能不能进；在这之前不要刷新包。",
+        ]
+        return KernelRepairOutcome(title: "已清理",
+                                   message: lines.joined(separator: "\n"),
+                                   removed: report.orphans.count)
+    }
+
     /// and an optional reason when nothing could be enumerated.
     static func loadManagedEntries(
         tunnelReady: Bool,
