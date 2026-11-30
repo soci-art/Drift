@@ -388,9 +388,15 @@ enum PosterBoardVideo {
                                  pixels: true,
                                  screenClass: "810w-1080h@2x~ipad")
         case .landscape:
+            // Keep the template's proven `810w-1080h@2x~ipad` class even
+            // when the document is landscape: Pocket-Poster does the same
+            // (fixed class, video-sized document) and the player fits the
+            // document to the view. Inventing `1080w-810h@2x~ipad` gives the
+            // player a class it has no template for, which is the likely
+            // reason landscape was not adapting.
             return VideoDocument(width: longEdge, height: shortEdge,
                                  pixels: true,
-                                 screenClass: "1080w-810h@2x~ipad")
+                                 screenClass: "810w-1080h@2x~ipad")
         }
     }
 
