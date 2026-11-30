@@ -87,7 +87,13 @@ struct DriftVideoView: View {
                     VStack(spacing: 14) {
                         introCard
                         filesCard
-                        orientationCard
+                        // The canvas choice exists only on iPad: iPhones
+                        // keep their screen canvas, so on a phone the card
+                        // would offer a choice that changes nothing
+                        // (Grace, 2026-12-01).
+                        if PosterBoardVideo.deviceScreenMetrics().idiom == "ipad" {
+                            orientationCard
+                        }
                         optionsCard
                         decodeCard
                         applyCard
