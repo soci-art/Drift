@@ -780,10 +780,14 @@ final class DriftSession: ObservableObject {
             }
         }
         let journal = PosterBoardLocalReceipts.load()
-        var skippedPacks: [String] = []
-        var writeSelection = selection
-        writeSelection.tendies = selection.tendies.filter { tendie in
+        // Same rule and the same wording as 本机直刷: a pack with a live copy
+        // is refused, not silently skipped. The kernel check additionally
+        // requires the database row, but the message the user sees is the one
+        // they already know from the local channel.
+        var duplicatePacks: [String] = []
+        for tendie in selection.tendies {
             let packReceipts = journal.filter { $0.pack == tendie.name }
+            guard !packReceipts.isEmpty else { continue }
             let stillPresent = packReceipts.allSatisfy { receipt -> Bool in
                 guard inStore.contains(
                     "\(receipt.extensionID)/\(receipt.folderName)/\(receipt.generation)")
@@ -792,28 +796,11 @@ final class DriftSession: ObservableObject {
                 return rowsByGeneration[receipt.generation]?
                     .contains(receipt.folderName) == true
             }
-            guard !packReceipts.isEmpty, stillPresent else { return true }
-            skippedPacks.append(tendie.name)
-            return false
+            if stillPresent { duplicatePacks.append(tendie.name) }
         }
-        if !skippedPacks.isEmpty {
-            DriftEngine.shared.log("[内核直刷] 防重复刷：\(skippedPacks.joined(separator: "、")) 的文件和数据库行都在，本轮跳过")
-        }
-        if writeSelection.tendies.isEmpty && !hasVideo {
-            ApplyHistory.record(
-                mode: "内核直刷",
-                success: true,
-                device: identity.describe,
-                model: identity.productType,
-                ios: WorseQueryEscape.processVersion,
-                channel: "内核直刷",
-                verification: "选的包都已在商店里，跳过重复刷入",
-                packName: selection.tendies.map(\.name).joined(separator: "、"),
-                packFiles: selection.tendies.map { $0.url.lastPathComponent },
-                logSliceText: RunLog.shared.recordSnapshot()
-            )
-            DriftEngine.shared.log("[内核直刷] 本轮所有包均已存在，跳过写入")
-            return (true, "选的包都已经在壁纸商店里了，不用重复刷。")
+        if let first = duplicatePacks.first {
+            DriftEngine.shared.log("[内核直刷] 防重复刷：\(duplicatePacks.joined(separator: "、")) 的文件和数据库行都在，拒绝本轮")
+            return (false, "「\(first)」已经刷过一份了，还在壁纸商店里。先在管理页删掉旧的，再刷这个包。")
         }
 
         // Stage the video (if any) into a scratch directory, exactly
@@ -842,7 +829,7 @@ final class DriftSession: ObservableObject {
                 return (false, "视频准备失败：\(message)")
             }
         }
-        var writerSelection = writeSelection
+        var writerSelection = selection
         writerSelection.video = nil
         writerSelection.thumbnail = nil
         writerSelection.preGeneratedVideoDirectory = nil
@@ -941,8 +928,7 @@ final class DriftSession: ObservableObject {
             let refreshHint = launch.opened
                 ? "已打开 PosterBoard，请在应用切换器里上滑结束它，它重新打开后就会读到新壁纸。"
                 : "没能自动打开 PosterBoard。请手动打开它，再从应用切换器里上滑结束，它重新打开后就会读到新壁纸。"
-            let skipNote = skippedPacks.isEmpty ? "" : "另有 \(skippedPacks.count) 个包已在商店里，本轮跳过：\(skippedPacks.joined(separator: "、"))。"
-            return (true, "内核直刷已写入 \(outcome.installedCount) 个描述符，写后核验：\(verification.summary)。\(skipNote)\(refreshHint) 也可以使用下方「注销」方式生效。")
+            return (true, "内核直刷已写入 \(outcome.installedCount) 个描述符，写后核验：\(verification.summary)。\(refreshHint) 也可以使用下方「注销」方式生效。")
         } catch {
             if let generatedVideoDirectory {
                 try? FileManager.default.removeItem(at: generatedVideoDirectory)
