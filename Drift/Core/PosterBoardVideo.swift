@@ -255,8 +255,8 @@ enum PosterBoardVideo {
             var newData = data
             if relative.hasSuffix("/index.xml") {
                 // Fix C (Grace, 2026-11-29): every plane's index is
-                // the minimal pack form — see `minimalIndexXML`.
-                newData = Data(Self.minimalIndexXML.utf8)
+                newData = Data(Self.indexXML(docWidth: metrics.width,
+                                             docHeight: metrics.height).utf8)
             } else if relative.hasSuffix("/main.caml") {
                 newData = try rewriteRootCAML(data, metrics: metrics)
             } else if relative == "versions/1/com.apple.posterkit.provider.instance.renderingConfiguration.plist" {
@@ -277,41 +277,35 @@ enum PosterBoardVideo {
         }
     }
 
-    /// The only `index.xml` a video product carries (fix C,
-    /// Grace, 2026-11-29): the minimal form real CAPlayground
-    /// packs ship — a root document and nothing else. The full
-    /// form this replaces declared the document's size in points
-    /// (`documentWidth`/`documentHeight` and the rest of the
-    /// authoring key set). On iPad the lock screen rendered the
-    /// video at ≈2.1–2.3× the preview's cover — the display's
-    /// scale factor — and neither fix A (the index's
-    /// `scalesToFitInPlayer` flag off) nor fix B (point-sized
-    /// layers in `main.caml`) changed it, which puts the scaling
-    /// at the document level, above both. The declared point
-    /// size is the last structural difference from a pack: the
-    /// player is suspected of fitting the declared points
-    /// document (1180×820) into its pixel-sized view
-    /// (2360×1640) and scaling the whole document by the ratio.
-    /// A pack declares no size at all, so there is nothing to
-    /// fit. All three planes of the descriptor carry this same
-    /// form (the skeleton writes it, `writeCAML` rewrites the
-    /// chosen plane with it), so the planes stay consistent
-    /// with each other. Stored-product size checks read
-    /// `documentWidth`/`documentHeight` from these files; a
-    /// product made after this change declares none and is
-    /// simply not size-checked (it is built for the running
-    /// device by construction), while older products keep
-    /// their declarations and are still caught.
-    private static let minimalIndexXML = """
+    /// The `index.xml` a video product carries.
+    ///
+    /// It declares the document in points and asks the player to scale it to
+    /// fit. The earlier minimal form dropped those keys; the CAML root bounds
+    /// remained the only document record, and on iPad the lock screen then
+    /// fell back to the display scale (the field 2.1–2.3× zoom). With the
+    /// document written for the current screen orientation, the player has a
+    /// point size to fit against, so a rotated lock screen scales the same
+    /// document instead of inventing one.
+    private static func indexXML(docWidth: Int, docHeight: Int) -> String {
+        """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         <plist version="1.0">
         <dict>
+          <key>documentWidth</key>
+          <real>\(docWidth)</real>
+          <key>documentHeight</key>
+          <real>\(docHeight)</real>
+          <key>documentResizesToView</key>
+          <false/>
+          <key>scalesToFitInPlayer</key>
+          <true/>
           <key>rootDocument</key>
           <string>main.caml</string>
         </dict>
         </plist>
         """
+    }
 
     private static func rewriteRootCAML(_ data: Data,
                                         metrics: PosterBoardScreenMetrics) throws -> Data {
@@ -650,14 +644,10 @@ enum PosterBoardVideo {
         log("  → main.caml: frame layer in points "
             + "\(Self.camlNumber(layerWidth))×\(Self.camlNumber(layerHeight)) "
             + "(fix B: no pixel transform layer)")
-        // Fix C: the chosen plane's index is the same minimal
-        // form the skeleton wrote into the other two planes —
-        // see `minimalIndexXML` for why the declared document
-        // size had to go.
-        try Self.minimalIndexXML.write(
+        try Self.indexXML(docWidth: docWidth, docHeight: docHeight).write(
             to: caDirectory.appendingPathComponent("index.xml"),
             atomically: true, encoding: .utf8)
-        log("  → index.xml: minimal, rootDocument only (fix C)")
+        log("  → index.xml: document \(docWidth)×\(docHeight) points, scale-to-fit")
         log("  → \(written) frame(s), \(frameWidth)×\(frameHeight) frames in a \(docWidth)×\(docHeight) "
             + "document, layer \(layerName) at scale \(String(format: "%.4f", layerScale)), "
             + "\(String(format: "%.2f", fps)) fps, "
@@ -801,14 +791,10 @@ enum PosterBoardVideo {
                 let rawHeight = max(1, Int(bounds.height.rounded()))
                 let scale = max(1, Int(UIScreen.main.scale.rounded()))
                 let idiom = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-                let (width, height) = canonicalDocumentSize(width: rawWidth,
-                                                             height: rawHeight,
-                                                             idiom: idiom)
+                let width = rawWidth
+                let height = rawHeight
                 log("  ⚠️ no window scene is reachable; using the main screen's "
-                    + "\(width)x\(height)@\(scale)x~\(idiom) document instead."
-                    + (width != rawWidth
-                        ? " [screen reported \(rawWidth)x\(rawHeight); normalised to portrait]"
-                        : ""))
+                    + "\(width)x\(height)@\(scale)x~\(idiom) document instead.")
                 return PosterBoardScreenMetrics(width: width, height: height,
                                                 scale: scale, idiom: idiom)
             }
@@ -822,31 +808,14 @@ enum PosterBoardVideo {
         let rawHeight = max(1, Int(bounds.height.rounded()))
         let scale = max(1, Int(screen.scale.rounded()))
         let idiom = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-        let (width, height) = canonicalDocumentSize(width: rawWidth,
-                                                     height: rawHeight,
-                                                     idiom: idiom)
+        let width = rawWidth
+        let height = rawHeight
         log("  → document \(width)×\(height) points @\(scale)x~\(idiom) "
-            + "(the device screen; the reference assumes a 390x844 iPhone)"
-            + (width != rawWidth
-                ? " [screen reported \(rawWidth)×\(rawHeight); normalised to portrait]"
-                : ""))
+            + "(the device screen's current orientation; the reference assumes a 390x844 iPhone)")
         return PosterBoardScreenMetrics(width: width, height: height,
                                         scale: scale, idiom: idiom)
     }
 
-    /// An iPad's document is always its natural portrait shape
-    /// (Z1, 2026-11-29). `UIScreen.bounds` follows the interface
-    /// orientation, so a landscape session would otherwise build a
-    /// 1210×834 document and a `1210w-834h@2x~ipad` class — while
-    /// every field case of the iPad lock-screen zoom (2.1–2.3×,
-    /// centre-cropped) was decoded in landscape, and the measured
-    /// factors track the squared aspect ratio of a transposed
-    /// document. iPhone values are returned untouched.
-    private static func canonicalDocumentSize(width: Int, height: Int,
-                                              idiom: String) -> (width: Int, height: Int) {
-        guard idiom == "ipad" else { return (width, height) }
-        return (min(width, height), max(width, height))
-    }
 
     /// The display of the foreground scene — the one screen every
     /// size in this file is measured against. `.foregroundActive`
