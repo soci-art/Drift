@@ -238,9 +238,11 @@ enum PosterBoardVideo {
         // and a decode that starts after a rotation must not re-read a
         // different screen halfway through.
         let metrics = await MainActor.run { Self.screenMetrics(log: log) }
+        let framingRuler = await MainActor.run { Self.framingMetrics() }
         try await Task.detached(priority: .utility) {
             if plan.loop {
                 try await generateLoop(plan: plan, metrics: metrics,
+                                       framingMetrics: framingRuler,
                                        outputDirectory: outputDirectory, log: log)
             } else {
                 try await generateLivePhoto(plan: plan, outputDirectory: outputDirectory, log: log)
@@ -549,11 +551,12 @@ enum PosterBoardVideo {
     /// `create_video_loop_files`.
     private static func generateLoop(plan inputPlan: PosterBoardVideoPlan,
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
+                                     framingMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
                                      log: @escaping @Sendable (String) -> Void) async throws {
         var plan = inputPlan
         if let framing = plan.framing {
-            plan.framing = framing.reoriented(to: capturedMetrics)
+            plan.framing = framing.reoriented(to: framingMetrics)
         }
         // The document follows the screen's current orientation, and the
         // framing is moved onto that same ruler. A box measured before a
@@ -593,6 +596,7 @@ enum PosterBoardVideo {
         try await writeCAML(video: plan.video,
                             caDirectory: ca,
                             metrics: metrics,
+                            framingMetrics: framingMetrics,
                             framing: plan.framing,
                             calculationMode: plan.calculationMode.rawValue,
                             reverse: plan.reverse,
@@ -603,6 +607,7 @@ enum PosterBoardVideo {
     private static func writeCAML(video: URL,
                                   caDirectory: URL,
                                   metrics: PosterBoardScreenMetrics,
+                                  framingMetrics: PosterBoardScreenMetrics,
                                   framing: PosterBoardFraming?,
                                   calculationMode: String,
                                   reverse: Bool,
@@ -742,7 +747,8 @@ enum PosterBoardVideo {
             let stored: CGImage?
             if documentLayer {
                 stored = Self.composed(frame, width: docWidth, height: docHeight,
-                                       framing: framing, screen: metrics)
+                                       framing: framing,
+                                       screen: framing?.document ?? framingMetrics)
             } else {
                 stored = Self.scaled(frame, toWidth: frameWidth,
                                      height: frameHeight) ?? frame
@@ -902,6 +908,21 @@ enum PosterBoardVideo {
     /// The screen metrics every video document is built from.
     static func deviceScreenMetrics() -> PosterBoardScreenMetrics {
         screenMetrics { _ in }
+    }
+
+    /// The ruler the framing page uses. iPads frame against the fixed 3:4
+    /// video canvas (1440×1920 pixels at @2x = 720×960 points), not the
+    /// screen; iPhones keep the screen. The decode bakes offsets against
+    /// this same ruler, so the box and the frames cannot drift apart.
+    static func framingMetrics() -> PosterBoardScreenMetrics {
+        let screen = deviceScreenMetrics()
+        let document = videoDocument(for: screen)
+        guard document.pixels else { return screen }
+        let scale = max(1, screen.scale)
+        return PosterBoardScreenMetrics(
+            width: max(1, Int((Double(document.width) / Double(scale)).rounded())),
+            height: max(1, Int((Double(document.height) / Double(scale)).rounded())),
+            scale: scale, idiom: screen.idiom)
     }
 
     /// The display size after a video's rotation transform. The caml

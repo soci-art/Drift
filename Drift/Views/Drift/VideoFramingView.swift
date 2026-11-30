@@ -28,7 +28,7 @@ struct VideoFramingView: View {
     /// The screen the box is shaped by — the same numbers the
     /// descriptor skeleton and caml write. Carried into the framing
     /// so a decode after a rotation still uses this ruler.
-    @State private var metrics: PosterBoardScreenMetrics = PosterBoardVideo.deviceScreenMetrics()
+    @State private var metrics: PosterBoardScreenMetrics = PosterBoardVideo.framingMetrics()
     private var docW: Int { metrics.width }
     private var docH: Int { metrics.height }
     private var screenScale: Double { Double(metrics.scale) }
@@ -59,7 +59,7 @@ struct VideoFramingView: View {
     /// scale (dimensionless) stays. Without this the box would keep the
     /// orientation it was opened in and the decode would inherit it.
     private func synchronizeRuler() {
-        let current = PosterBoardVideo.deviceScreenMetrics()
+        let current = PosterBoardVideo.framingMetrics()
         guard current.width != metrics.width || current.height != metrics.height else { return }
         let moved = PosterBoardFraming(scale: scale,
                                        offsetX: offsetDoc.width,

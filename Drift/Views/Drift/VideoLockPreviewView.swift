@@ -21,7 +21,7 @@ struct VideoLockPreviewView: View {
     @State private var now = Date()
     /// The current screen ruler; the preview follows rotation so it shows the
     /// same document the decode would write now.
-    @State private var metrics: PosterBoardScreenMetrics = PosterBoardVideo.deviceScreenMetrics()
+    @State private var metrics: PosterBoardScreenMetrics = PosterBoardVideo.framingMetrics()
     /// Same leaving teardown as the framing page: the player
     /// comes out before the dismissal animation runs.
     @State private var leaving = false
@@ -117,7 +117,7 @@ struct VideoLockPreviewView: View {
     /// Re-read the screen when the window turns; the rubber band follows the
     /// current orientation instead of the one the preview opened in.
     private func synchronizeRuler() {
-        let current = PosterBoardVideo.deviceScreenMetrics()
+        let current = PosterBoardVideo.framingMetrics()
         guard current.width != metrics.width || current.height != metrics.height else { return }
         metrics = current
     }
