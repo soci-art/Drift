@@ -181,15 +181,10 @@ enum PosterBoardVideo {
             // so an update does not make every old decoded video unflashable.
             let storedSizes = Self.productDocumentSizes(at: preGenerated)
             if !storedSizes.isEmpty {
-                let toleranceW = max(8, current.width / 10)
-                let toleranceH = max(8, current.height / 10)
-                for stored in storedSizes {
-                    if abs(stored.width - current.width) > toleranceW
-                        || abs(stored.height - current.height) > toleranceH {
-                        throw DriftError("这个已解码的视频有一层是按 \(stored.width)×\(stored.height) 生成的，"
-                            + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
-                            + "否则锁屏会把画面缩放裁切。")
-                    }
+                for stored in storedSizes where !Self.sizeMatches(stored, current) {
+                    throw DriftError("这个已解码的视频有一层是按 \(stored.width)×\(stored.height) 生成的，"
+                        + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
+                        + "否则锁屏会把画面缩放裁切。")
                 }
                 if storedSizes.contains(where: {
                     $0.width != current.width || $0.height != current.height
@@ -200,6 +195,10 @@ enum PosterBoardVideo {
             }
             log("  → video: staging the pre-decoded product of "
                 + "\(selection.preGeneratedVideoName ?? "Video")")
+            log("  → pre-decoded product geometry: "
+                + "\(Self.productGeometryDescription(at: preGenerated)); "
+                + "current screen \(current.width)×\(current.height) "
+                + "@\(current.scale)x~\(current.idiom)")
             let fm = FileManager.default
             for child in try fm.contentsOfDirectory(at: preGenerated, includingPropertiesForKeys: nil) {
                 try fm.copyItem(at: child,
@@ -365,6 +364,59 @@ enum PosterBoardVideo {
         return sizes
     }
 
+    /// A stored document size vs. the current screen, with the iPad
+    /// orientation swap accepted: products decoded before the portrait
+    /// normalisation (Z1) carry a landscape document, and both shapes
+    /// stay flashable on the iPad they were made on. iPhone matching
+    /// is unchanged.
+    private static func sizeMatches(_ stored: (width: Int, height: Int),
+                                    _ current: PosterBoardScreenMetrics) -> Bool {
+        let toleranceW = max(8, current.width / 10)
+        let toleranceH = max(8, current.height / 10)
+        if abs(stored.width - current.width) <= toleranceW
+            && abs(stored.height - current.height) <= toleranceH { return true }
+        guard current.idiom == "ipad" else { return false }
+        return abs(stored.width - current.height) <= toleranceH
+            && abs(stored.height - current.width) <= toleranceW
+    }
+
+    /// Best-effort geometry evidence for the log: the screen classes
+    /// in a stored product's paths and the root bounds of its CAML
+    /// documents. Since the minimal index.xml (fix C) carries no
+    /// document size, the class names and the CAML roots are the only
+    /// on-disk record of the document a product was built for; the
+    /// flash path logs them so a field log shows what is actually
+    /// being installed.
+    static func productGeometryDescription(at directory: URL) -> String {
+        var classes = Set<String>()
+        var roots: [String] = []
+        guard let walker = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: nil) else {
+            return "product unreadable"
+        }
+        for case let url as URL in walker {
+            for component in url.pathComponents {
+                if let range = component.range(
+                    of: #"[0-9]+w-[0-9]+h@[0-9]+x~(iphone|ipad)"#,
+                    options: .regularExpression) {
+                    classes.insert(String(component[range]))
+                }
+            }
+            if url.lastPathComponent == "main.caml",
+               let text = try? String(contentsOf: url, encoding: .utf8),
+               let range = text.range(
+                of: #"bounds="0 0 [0-9.]+ [0-9.]+""#,
+                options: .regularExpression) {
+                roots.append(String(text[range]))
+            }
+        }
+        let classText = classes.isEmpty ? "no screen class found"
+            : classes.sorted().joined(separator: ", ")
+        let rootText = roots.isEmpty ? "no CAML root found"
+            : roots.joined(separator: ", ")
+        return "classes [\(classText)], CAML roots [\(rootText)]"
+    }
+
     /// Whether a stored product's documents disagree with the current
     /// screen beyond the flash gate's tolerance — the same comparison
     /// `generate` refuses on, exposed so the decoded-video list can
@@ -374,11 +426,8 @@ enum PosterBoardVideo {
     /// no documents and never mismatch.
     static func productMismatchesCurrentScreen(at directory: URL) async -> Bool {
         let current = await MainActor.run { Self.deviceScreenMetrics() }
-        let toleranceW = max(8, current.width / 10)
-        let toleranceH = max(8, current.height / 10)
         return productDocumentSizes(at: directory).contains {
-            abs($0.width - current.width) > toleranceW
-                || abs($0.height - current.height) > toleranceH
+            !Self.sizeMatches($0, current)
         }
     }
 
@@ -390,7 +439,20 @@ enum PosterBoardVideo {
         // The framing box's ruler wins when it carries one: the user
         // adjusted against that screen, and a later rotation must not
         // silently move the document out from under those offsets.
-        let metrics = plan.framing?.document ?? capturedMetrics
+        // One exception (Z1): a box measured against a landscape iPad
+        // document has offsets in a ruler this build no longer writes
+        // — documents are portrait-normalised on iPad now — and
+        // converting them would be a guess, so refuse loudly and let
+        // the user re-frame once instead of silently miscropping.
+        var metrics = capturedMetrics
+        if let boxDocument = plan.framing?.document {
+            if boxDocument.idiom == "ipad" && boxDocument.width > boxDocument.height {
+                throw DriftError("画面调整是按横屏测量的，现在的壁纸文档是竖屏的。请重新「调整」一次画面再解码。")
+            }
+            metrics = boxDocument
+        }
+        log("  → document ruler: \(metrics.width)×\(metrics.height) "
+            + "(from \(plan.framing?.document == nil ? "the device" : "the framing box"))")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
         try writeVideoLoopSkeleton(into: root, metrics: metrics,
                                    depthEffect: plan.depthEffect,
@@ -735,12 +797,18 @@ enum PosterBoardVideo {
         guard let screen = activeScreen(), !screen.bounds.isEmpty else {
             if !UIScreen.main.bounds.isEmpty {
                 let bounds = UIScreen.main.bounds
-                let width = max(1, Int(bounds.width.rounded()))
-                let height = max(1, Int(bounds.height.rounded()))
+                let rawWidth = max(1, Int(bounds.width.rounded()))
+                let rawHeight = max(1, Int(bounds.height.rounded()))
                 let scale = max(1, Int(UIScreen.main.scale.rounded()))
                 let idiom = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+                let (width, height) = canonicalDocumentSize(width: rawWidth,
+                                                             height: rawHeight,
+                                                             idiom: idiom)
                 log("  ⚠️ no window scene is reachable; using the main screen's "
-                    + "\(width)x\(height)@\(scale)x~\(idiom) document instead.")
+                    + "\(width)x\(height)@\(scale)x~\(idiom) document instead."
+                    + (width != rawWidth
+                        ? " [screen reported \(rawWidth)x\(rawHeight); normalised to portrait]"
+                        : ""))
                 return PosterBoardScreenMetrics(width: width, height: height,
                                                 scale: scale, idiom: idiom)
             }
@@ -750,14 +818,34 @@ enum PosterBoardVideo {
             return PosterBoardScreenMetrics(width: 390, height: 844, scale: 3, idiom: "iphone")
         }
         let bounds = screen.bounds
-        let width = max(1, Int(bounds.width.rounded()))
-        let height = max(1, Int(bounds.height.rounded()))
+        let rawWidth = max(1, Int(bounds.width.rounded()))
+        let rawHeight = max(1, Int(bounds.height.rounded()))
         let scale = max(1, Int(screen.scale.rounded()))
         let idiom = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let (width, height) = canonicalDocumentSize(width: rawWidth,
+                                                     height: rawHeight,
+                                                     idiom: idiom)
         log("  → document \(width)×\(height) points @\(scale)x~\(idiom) "
-            + "(the device screen; the reference assumes a 390x844 iPhone)")
+            + "(the device screen; the reference assumes a 390x844 iPhone)"
+            + (width != rawWidth
+                ? " [screen reported \(rawWidth)×\(rawHeight); normalised to portrait]"
+                : ""))
         return PosterBoardScreenMetrics(width: width, height: height,
                                         scale: scale, idiom: idiom)
+    }
+
+    /// An iPad's document is always its natural portrait shape
+    /// (Z1, 2026-11-29). `UIScreen.bounds` follows the interface
+    /// orientation, so a landscape session would otherwise build a
+    /// 1210×834 document and a `1210w-834h@2x~ipad` class — while
+    /// every field case of the iPad lock-screen zoom (2.1–2.3×,
+    /// centre-cropped) was decoded in landscape, and the measured
+    /// factors track the squared aspect ratio of a transposed
+    /// document. iPhone values are returned untouched.
+    private static func canonicalDocumentSize(width: Int, height: Int,
+                                              idiom: String) -> (width: Int, height: Int) {
+        guard idiom == "ipad" else { return (width, height) }
+        return (min(width, height), max(width, height))
     }
 
     /// The display of the foreground scene — the one screen every
