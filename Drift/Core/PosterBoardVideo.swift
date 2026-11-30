@@ -170,10 +170,14 @@ enum PosterBoardVideo {
             // Compare the product's actual document, not just its class name,
             // so an update does not make every old decoded video unflashable.
             let storedSizes = Self.productDocumentSizes(at: preGenerated)
+            if current.idiom == "ipad" && storedSizes.isEmpty {
+                throw DriftError("这个已解码的视频没有画布记录，是旧版本成品；"
+                    + "请重新解码成竖屏 3:4 或横屏 4:3 后再刷。")
+            }
             if !storedSizes.isEmpty {
                 for stored in storedSizes where !Self.sizeMatches(stored, current) {
-                    throw DriftError("这个已解码的视频有一层是按 \(stored.width)×\(stored.height) 生成的，"
-                        + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
+                    throw DriftError("这个已解码的视频用的是旧画布 \(stored.width)×\(stored.height)，"
+                        + "不是现在的竖屏 3:4 或横屏 4:3；请重新解码后再刷，"
                         + "否则锁屏会把画面缩放裁切。")
                 }
                 if storedSizes.contains(where: {
@@ -459,19 +463,20 @@ enum PosterBoardVideo {
     /// is unchanged.
     private static func sizeMatches(_ stored: (width: Int, height: Int),
                                     _ current: PosterBoardScreenMetrics) -> Bool {
+        // iPad video products must be one of the two fixed canvases. The
+        // screen-sized documents every build before the orientation choice
+        // wrote (1210×834 and friends) still pass the old "matches the
+        // screen" tolerance, which is exactly how an old decoded item kept
+        // flashing zoomed after the canvas rewrite. Reject them here so the
+        // user is told to decode again instead of silently staging them.
+        if current.idiom == "ipad" {
+            let ratio = Double(stored.width) / Double(max(1, stored.height))
+            return abs(ratio - 0.75) < 0.02 || abs(ratio - 4.0 / 3.0) < 0.02
+        }
         let toleranceW = max(8, current.width / 10)
         let toleranceH = max(8, current.height / 10)
         if abs(stored.width - current.width) <= toleranceW
             && abs(stored.height - current.height) <= toleranceH { return true }
-        guard current.idiom == "ipad" else { return false }
-        // The fixed iPad video canvas is 3:4 (810×1080 template, frames
-        // written at 1440×1920 or similar). Its point-converted size will
-        // never match the screen, so accept the canvas ratio itself; a stale
-        // screen-sized product (1210×834) is still rejected.
-        let ratio = Double(stored.width) / Double(max(1, stored.height))
-        if abs(ratio - 0.75) < 0.02 || abs(ratio - 4.0 / 3.0) < 0.02 {
-            return true
-        }
         return abs(stored.width - current.height) <= toleranceH
             && abs(stored.height - current.width) <= toleranceW
     }
