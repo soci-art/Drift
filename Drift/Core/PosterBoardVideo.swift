@@ -707,12 +707,30 @@ enum PosterBoardVideo {
         // moves its centre). The per-frame `<values>` entries still
         // come from the template's `camlFrame` — they carry no
         // geometry.
-        let layerWidth = Double(frameWidth) * layerScale
-        let layerHeight = Double(frameHeight) * layerScale
+        // Experiment E (2026-11-30): on iPad the animated layer is the
+        // document itself, not the cover rect. The cover becomes a
+        // `contentsGravity=resizeAspectFill` on a document-sized layer, and
+        // the two document-sized parents clip. This removes the only
+        // geometry that matched the observed zoom ratio (layer / document =
+        // 1.22), while iPhones keep the field-proven point cover layer.
+        let documentLayer = metrics.idiom == "ipad"
+        let layerWidth = documentLayer
+            ? Double(units.width)
+            : Double(frameWidth) * layerScale * unitScale
+        let layerHeight = documentLayer
+            ? Double(units.height)
+            : Double(frameHeight) * layerScale * unitScale
+        let layerCenterX = documentLayer
+            ? Double(units.width) / 2 + (framing?.offsetX ?? 0) * unitScale
+            : centerX * unitScale
+        let layerCenterY = documentLayer
+            ? Double(units.height) / 2 - (framing?.offsetY ?? 0) * unitScale
+            : centerY * unitScale
         var caml = Self.videoCAMLHeader(docWidth: units.width, docHeight: units.height,
-                                        layerWidth: layerWidth * unitScale,
-                                        layerHeight: layerHeight * unitScale,
-                                        centerX: centerX * unitScale, centerY: centerY * unitScale,
+                                        layerWidth: layerWidth,
+                                        layerHeight: layerHeight,
+                                        centerX: layerCenterX, centerY: layerCenterY,
+                                        documentLayer: documentLayer,
                                         layerName: layerName,
                                         calculationMode: calculationMode,
                                         duration: duration,
@@ -740,9 +758,12 @@ enum PosterBoardVideo {
         caml += Self.videoCAMLFooter()
         try caml.write(to: caDirectory.appendingPathComponent("main.caml"),
                        atomically: true, encoding: .utf8)
-        if units.pixels {
+        if documentLayer {
+            log("  → main.caml: frame layer = \(units.width)×\(units.height) "
+                + "\(units.pixels ? "pixel" : "point") document, resizeAspectFill + clip (fix E)")
+        } else if units.pixels {
             log("  → main.caml: frame layer in pixels "
-                + "\(Self.camlNumber(layerWidth * unitScale))×\(Self.camlNumber(layerHeight * unitScale)) "
+                + "\(Self.camlNumber(layerWidth))×\(Self.camlNumber(layerHeight)) "
                 + "(fix D: pixel-coordinate document)")
         } else {
             log("  → main.caml: frame layer in points "
@@ -785,19 +806,22 @@ enum PosterBoardVideo {
     private static func videoCAMLHeader(docWidth: Int, docHeight: Int,
                                         layerWidth: Double, layerHeight: Double,
                                         centerX: Double, centerY: Double,
+                                        documentLayer: Bool,
                                         layerName: String,
                                         calculationMode: String,
                                         duration: Double, reverse: Bool) -> String {
-        [
+        let clip = documentLayer ? " masksToBounds=\"1\"" : ""
+        let gravity = documentLayer ? " contentsGravity=\"resizeAspectFill\"" : ""
+        return [
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
             "",
             "<caml xmlns=\"http://www.apple.com/CoreAnimation/1.0\">",
-            "  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"1\" hidden=\"0\" name=\"Root Layer\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+            "  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\"\(clip) bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"1\" hidden=\"0\" name=\"Root Layer\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
             "    <backgroundColor opacity=\"0\" value=\"1 0 1\"/>",
             "    <sublayers>",
-            "      <CALayer id=\"\(layerName)\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" anchorPoint=\"0 0\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"0\" hidden=\"0\" name=\"\(layerName)\" position=\"0 0\">",
+            "      <CALayer id=\"\(layerName)\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\"\(clip) anchorPoint=\"0 0\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"0\" hidden=\"0\" name=\"\(layerName)\" position=\"0 0\">",
             "        <sublayers>",
-            "          <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(camlNumber(layerWidth)) \(camlNumber(layerHeight))\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"\(layerName)\" position=\"\(camlNumber(centerX)) \(camlNumber(centerY))\">",
+            "          <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\"\(gravity) bounds=\"0 0 \(camlNumber(layerWidth)) \(camlNumber(layerHeight))\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"\(layerName)\" position=\"\(camlNumber(centerX)) \(camlNumber(centerY))\">",
             "            <contents type=\"CGImage\" src=\"assets/0.jpg\"/>",
             "            <animations>",
             "              <animation type=\"CAKeyframeAnimation\" calculationMode=\"\(calculationMode)\" keyPath=\"contents\" beginTime=\"1e-100\" duration=\"\(duration)\" removedOnCompletion=\"0\" repeatCount=\"inf\" repeatDuration=\"0\" speed=\"1\" timeOffset=\"0\" autoreverses=\"\(reverse ? 1 : 0)\">",
