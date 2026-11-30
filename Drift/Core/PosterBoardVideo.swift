@@ -176,8 +176,17 @@ enum PosterBoardVideo {
             }
             if !storedSizes.isEmpty {
                 for stored in storedSizes where !Self.sizeMatches(stored, current) {
-                    throw DriftError("这个已解码的视频用的是旧画布 \(stored.width)×\(stored.height)，"
-                        + "不是现在的竖屏 3:4 或横屏 4:3；请重新解码后再刷，"
+                    // The wording follows the device: the two fixed canvases
+                    // exist only on iPad; on iPhone a mismatch is a plain
+                    // screen-size mismatch and must not mention them
+                    // (Grace, 2026-12-01).
+                    if current.idiom == "ipad" {
+                        throw DriftError("这个已解码的视频用的是旧画布 \(stored.width)×\(stored.height)，"
+                            + "不是现在的竖屏 3:4 或横屏 4:3；请重新解码后再刷，"
+                            + "否则锁屏会把画面缩放裁切。")
+                    }
+                    throw DriftError("这个已解码的视频是按 \(stored.width)×\(stored.height) 生成的，"
+                        + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
                         + "否则锁屏会把画面缩放裁切。")
                 }
                 if storedSizes.contains(where: {
