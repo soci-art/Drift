@@ -166,9 +166,14 @@ enum PosterBoardVideo {
 
     /// The JPEG quality frames are stored at. The reference relies
     /// on OpenCV's `imwrite` default of 95; Grace ruled original
-    /// quality with no reduction (2026-11-23), so frames are stored
-    /// at the top of the scale, at the video's own resolution.
-    static let jpegQuality: CGFloat = 1.0
+    /// quality with no reduction (2026-11-23), so frames were stored
+    /// at the top of the scale, at the video's own resolution. She
+    /// superseded that rule for video frames on 2026-11-30: at 1.0 a
+    /// one-second 60 fps decode weighed ≈160 MB (≈2.6 MB a frame at
+    /// screen pixels) and the lock screen spun on the largest
+    /// products, while 0.9 cuts a frame's bytes by more than half
+    /// with no visible difference on the Lock Screen.
+    static let jpegQuality: CGFloat = 0.9
 
     /// Both halves of `create_*_files`, into `outputDirectory`.
     ///
