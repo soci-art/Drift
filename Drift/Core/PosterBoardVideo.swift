@@ -308,23 +308,41 @@ enum PosterBoardVideo {
         let units = pixels
             ? "          <key>unitsInPixelsInPlayer</key>\n          <true/>\n"
             : ""
+        // The full Placard index, not the earlier minimal one: the player
+        // reads geometryFlipped, the interaction/guide flags and the loop
+        // markers before it decides how to fit the document. A missing key
+        // falls back to the player's own default, which is what every
+        // screen-sized attempt ran into.
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-          <key>documentWidth</key>
-          <real>\(docWidth)</real>
-          <key>documentHeight</key>
-          <real>\(docHeight)</real>
-          <key>documentResizesToView</key>
-          <true/>
-          <key>scalesToFitInPlayer</key>
-          <true/>
-        \(units)          <key>rootDocument</key>
-          <string>main.caml</string>
-        </dict>
-        </plist>
+        <plist version="1.0"><dict>
+          <key>assetManifest</key><string>assetManifest.caml</string>
+          <key>documentHeight</key><real>\(docHeight)</real>
+          <key>documentResizesToView</key><true/>
+          <key>documentWidth</key><real>\(docWidth)</real>
+          <key>dynamicGuidesEnabled</key><true/>
+          <key>geometryFlipped</key><false/>
+          <key>guidesEnabled</key><true/>
+          <key>interactiveMouseEventsEnabled</key><true/>
+          <key>interactiveShowsCursor</key><true/>
+          <key>interactiveTouchEventsEnabled</key><false/>
+          <key>loopEnd</key><real>0.0</real>
+          <key>loopStart</key><real>0.0</real>
+          <key>loopingEnabled</key><false/>
+          <key>multitouchDisablesMouse</key><false/>
+          <key>multitouchEnabled</key><false/>
+          <key>presentationMouseEventsEnabled</key><true/>
+          <key>presentationShowsCursor</key><true/>
+          <key>presentationTouchEventsEnabled</key><false/>
+          <key>rootDocument</key><string>main.caml</string>
+          <key>savesWindowFrame</key><false/>
+          <key>scalesToFitInPlayer</key><true/>
+          <key>showsTouches</key><true/>
+          <key>snappingEnabled</key><true/>
+          <key>timelineMarkers</key><string>[(null)]</string>
+          <key>touchesColor</key><string>1 1 0 0.8</string>
+        \(units)</dict></plist>
         """
     }
 
@@ -736,7 +754,7 @@ enum PosterBoardVideo {
         guard written > 0 else {
             throw DriftError("\(video.lastPathComponent) 没有解码出任何帧。")
         }
-        caml += Self.videoCAMLFooter()
+        caml += Self.videoCAMLFooter(documentLayer: documentLayer)
         try caml.write(to: caDirectory.appendingPathComponent("main.caml"),
                        atomically: true, encoding: .utf8)
         if documentLayer {
@@ -790,6 +808,27 @@ enum PosterBoardVideo {
                                         layerName: String,
                                         calculationMode: String,
                                         duration: Double, reverse: Bool) -> String {
+        // Placard's iPad caml (a real, working iPad video wallpaper writer):
+        // a `_FLOATING` root, a `CATransformLayer` named Chip, and the frame
+        // layer as a plain child. Every earlier Drift header used a
+        // `Root Layer` plus an anchorPoint wrapper, which the iPad player
+        // may lay out with its own default canvas instead of ours.
+        if documentLayer {
+            return [
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                "",
+                "<caml xmlns=\"http://www.apple.com/CoreAnimation/1.0\">",
+                "  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" hidden=\"0\" name=\"_FLOATING\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+                "    <sublayers>",
+                "      <CATransformLayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" allowsHitTesting=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"Chip\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+                "        <sublayers>",
+                "          <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"CALayer1\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+                "            <contents type=\"CGImage\" src=\"assets/0.jpg\"/>",
+                "            <animations>",
+                "              <animation type=\"CAKeyframeAnimation\" calculationMode=\"\(calculationMode)\" keyPath=\"contents\" beginTime=\"1e-100\" duration=\"\(duration)\" removedOnCompletion=\"0\" repeatCount=\"inf\" repeatDuration=\"0\" speed=\"1\" timeOffset=\"0\" autoreverses=\"\(reverse ? 1 : 0)\">",
+                "                <values>",
+            ].joined(separator: "\n") + "\n"
+        }
         let clip = documentLayer ? " masksToBounds=\"1\"" : ""
         let gravity = documentLayer ? " contentsGravity=\"resizeAspectFill\"" : ""
         return [
@@ -813,8 +852,52 @@ enum PosterBoardVideo {
     /// closings for the point model above, then the same three
     /// LKStates and six transitions the generated footer writes
     /// (they carry no geometry; the wording is the template's own).
-    private static func videoCAMLFooter() -> String {
-        [
+    private static func videoCAMLFooter(documentLayer: Bool = false) -> String {
+        if documentLayer {
+            return [
+                "                </values>",
+                "              </animation>",
+                "            </animations>",
+                "          </CALayer>",
+                "        </sublayers>",
+                "      </CATransformLayer>",
+                "    </sublayers>",
+                "    <states>",
+                "      <LKState name=\"Locked\">",
+                "        <elements/>",
+                "      </LKState>",
+                "      <LKState name=\"Unlock\">",
+                "        <elements/>",
+                "      </LKState>",
+                "      <LKState name=\"Sleep\">",
+                "        <elements/>",
+                "      </LKState>",
+                "    </states>",
+                "    <stateTransitions>",
+                "      <LKStateTransition fromState=\"*\" toState=\"Unlock\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"Unlock\" toState=\"*\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"*\" toState=\"Locked\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"Locked\" toState=\"*\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"*\" toState=\"Sleep\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"Sleep\" toState=\"*\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "    </stateTransitions>",
+                "  </CALayer>",
+                "</caml>",
+            ].joined(separator: "\n") + "\n"
+        }
+        return [
             "                </values>",
             "              </animation>",
             "            </animations>",
