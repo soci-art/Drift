@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 struct DriftRootView: View {
     @StateObject private var session = DriftSession.shared
     @StateObject private var firstRun = FirstRunSettings.shared
+    @StateObject private var updateGate = UpdateGate.shared
     @StateObject private var identityMonitor = DeviceIdentityMonitor.shared
     @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -46,6 +47,11 @@ struct DriftRootView: View {
             startLiveDetection()
             runPermissionPass()
             runLaunchFlow()
+            // The forced-update gate's launch pass (Grace,
+            // 2026-11-30): a nightly build stays covered until this
+            // confirms it is the latest on its line. A no-op on the
+            // release line.
+            await updateGate.evaluate()
         }
         .onChange(of: firstRun.isComplete) { _, complete in
             // The guide just finished: the same launch flow runs now —
@@ -60,6 +66,11 @@ struct DriftRootView: View {
             if phase == .active {
                 startLiveDetection()
                 drainShareInbox()
+                // The gate re-checks on every return to the
+                // foreground (Grace, 2026-11-30): a nightly that was
+                // left running while a newer build landed locks
+                // instead of carrying on.
+                Task { await updateGate.evaluate() }
                 // Coming back to the app: re-read the device rather than
                 // trusting the snapshot (it may have rebooted or been
                 // swapped under a live tunnel).
@@ -203,6 +214,25 @@ struct DriftRootView: View {
                     }
                 }
                 .transition(.opacity)
+            }
+        }
+        // The forced-update lock (Grace, 2026-11-30): above
+        // everything else in the root, flash cover included — a
+        // nightly build with no confirmed-latest verdict shows the
+        // lock screen and nothing else. Never engages on the
+        // release line.
+        .overlay {
+            if updateGate.coversApp {
+                UpdateLockView()
+                    .transition(.opacity)
+            }
+        }
+        // The announcement sheet presents above overlays; if the
+        // gate locks while it is up, take it down — the lock admits
+        // no page but the update page.
+        .onChange(of: updateGate.state) { _, state in
+            if state == .lockedUpdateAvailable || state == .lockedCheckFailed {
+                showAnnouncement = false
             }
         }
         // Keep the screen awake while a run cover is up (Grace,
