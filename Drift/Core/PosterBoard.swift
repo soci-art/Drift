@@ -243,9 +243,10 @@ struct PosterBoardSelection {
         video?.lastPathComponent ?? preGeneratedVideoName
     }
 
-    /// The user's framing of the video inside the screen box
-    /// (video page, Grace, 2026-11-23); nil keeps the centred cover.
-    var framing: PosterBoardFraming?
+    /// The canvas the user picked on the video page: portrait (3:4) or
+    /// landscape (4:3). Only the looping shape uses it; iPhones keep their
+    /// screen canvas.
+    var videoOrientation: VideoOrientation = .portrait
 
     /// The four options the reference keeps on the tweak object.
     var loop = true
@@ -297,7 +298,7 @@ struct PosterBoardSelection {
                                     calculationMode: calculationMode,
                                     depthEffect: depthEffect,
                                     motionEffect: motionEffect,
-                                    framing: framing)
+                                    orientation: videoOrientation)
     }
 
     /// The reference's own summary of what an apply will carry, for the log.
