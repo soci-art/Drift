@@ -8,6 +8,13 @@ struct AppUpdateView: View {
     @ObservedObject private var checker = AppUpdateChecker.shared
     @State private var shareItem: ShareItem?
 
+    /// True when the forced-update lock presents this page (Grace,
+    /// 2026-12-01, ruling A): while locked, the page shows only this
+    /// line's own update — the #339 pre-release section is hidden, so
+    /// a locked user cannot step sideways into the nightly line
+    /// instead of updating this one. Unlocked, it shows as before.
+    var presentedUnderLock = false
+
     private struct ShareItem: Identifiable {
         let id = UUID()
         let url: URL
@@ -69,7 +76,7 @@ struct AppUpdateView: View {
                     Text("下的是未签名 IPA，保存或分享到签名工具里，签好再装。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } else if checker.latest != nil && !checker.checking && !checker.nightlyUpdateAvailable {
+            } else if checker.latest != nil && !checker.checking && (!checker.nightlyUpdateAvailable || presentedUnderLock) {
                 Section { Text("已经是最新版本了。").foregroundStyle(.secondary) }
             }
 
@@ -78,7 +85,7 @@ struct AppUpdateView: View {
             // — clearly labelled as the pre-release it is, with its
             // own download. The switch lives in Settings; this page
             // only ever shows what the checker fetched under it.
-            if checker.nightlyUpdateAvailable, let nightly = checker.nightlyLatest {
+            if !presentedUnderLock, checker.nightlyUpdateAvailable, let nightly = checker.nightlyLatest {
                 Section("预发行版") {
                     HStack {
                         Text("最新版本")
