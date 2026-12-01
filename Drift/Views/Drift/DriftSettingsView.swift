@@ -458,7 +458,9 @@ struct DriftSettingsView: View {
 
     @ViewBuilder
     private var wirelessPairingRows: some View {
-        if #available(iOS 27.0, *) {
+        // Wireless self-pairing is iOS 27 only (Grace, 2026-12-01):
+        // off 27 the controls are replaced by the reason, not silence.
+        if WirelessPairing.isSupported {
             switch wirelessPair.phase {
             case .idle:
                 Button { wirelessPair.start() } label: {
@@ -494,6 +496,9 @@ struct DriftSettingsView: View {
                     Button("重试") { wirelessPair.start() }
                 }
             }
+        } else {
+            Text(WirelessPairing.unsupportedNotice)
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
