@@ -65,43 +65,16 @@ struct PosterBoardScreenMetrics: Sendable, Equatable {
     }
 }
 
-/// How the user framed the video inside the screen-shaped box on
-/// the video page (Grace, 2026-11-23): the box is the device screen,
-/// the video moves and zooms behind it, and what is inside the box
-/// is what the Lock Screen shows. Offsets are in document points
-/// (the screen's own points), measured from the centred cover
-/// position; `offsetY` is positive when the picture moves DOWN the
-/// screen, the way the user's finger moved it.
-struct PosterBoardFraming: Equatable {
-    /// Multiplier over the cover scale: 1 fills the screen exactly,
-    /// larger zooms in. Never below 1 — the picture must always
-    /// cover the screen, with no empty edge inside the box.
-    var scale: Double = 1
-    var offsetX: Double = 0
-    var offsetY: Double = 0
-    /// The screen the box was measured against. Carried so a decode
-    /// that happens after the device rotated still writes the box's
-    /// ruler, not the current screen's. Older framings have nil and
-    /// fall back to the decode-time screen.
-    var document: PosterBoardScreenMetrics?
+/// The canvas the user picks on the video page. iPads only: portrait is the
+/// template's 3:4 canvas (`810w-1080h@2x~ipad`), landscape is the same
+/// template rotated to 4:3 (`1080w-810h@2x~ipad`). The decode chooses the
+/// frame size and class from this, with no per-picture framing.
+enum VideoOrientation: String, Codable, CaseIterable, Identifiable {
+    case portrait
+    case landscape
 
-    var isDefault: Bool { scale == 1 && offsetX == 0 && offsetY == 0 }
-
-    /// Move a framing onto another document ruler. A rotated device swaps
-    /// document width and height, so the offsets swap with them; the scale
-    /// is dimensionless and carries over unchanged. Anything else only
-    /// replaces the ruler (a resize within the same orientation).
-    func reoriented(to metrics: PosterBoardScreenMetrics) -> PosterBoardFraming {
-        var copy = self
-        if let old = document,
-           old.width == metrics.height, old.height == metrics.width,
-           old != metrics {
-            copy.offsetX = offsetY
-            copy.offsetY = offsetX
-        }
-        copy.document = metrics
-        return copy
-    }
+    var id: String { rawValue }
+    var title: String { self == .portrait ? "竖屏" : "横屏" }
 }
 
 /// A video wallpaper, as the page has assembled it.
@@ -125,11 +98,9 @@ struct PosterBoardVideoPlan {
     /// looping shape.
     var depthEffect = false
     var motionEffect = false
-    /// The user's framing from the video page's box, or nil for the
-    /// reference's centred cover. Only the caml loop has geometry of
-    /// ours to write it into; the live-photo shape is laid out by
-    /// the system and ignores it.
-    var framing: PosterBoardFraming?
+    /// The canvas the user picked on the video page. iPads only; iPhones
+    /// keep their screen canvas.
+    var orientation: VideoOrientation = .portrait
 
     var name: String { video.lastPathComponent }
 }
@@ -166,9 +137,12 @@ enum PosterBoardVideo {
 
     /// The JPEG quality frames are stored at. The reference relies
     /// on OpenCV's `imwrite` default of 95; Grace ruled original
-    /// quality with no reduction (2026-11-23), so frames are stored
-    /// at the top of the scale, at the video's own resolution.
-    static let jpegQuality: CGFloat = 1.0
+    /// quality with no reduction (2026-11-23), then superseded that
+    /// for video frames on 2026-11-30: at 1.0 a one-second 60 fps
+    /// decode weighed ≈160 MB and the lock screen spun, while 0.9
+    /// cuts a frame's bytes by more than half with no visible
+    /// difference on the Lock Screen.
+    static let jpegQuality: CGFloat = 0.9
 
     /// Both halves of `create_*_files`, into `outputDirectory`.
     ///
@@ -196,9 +170,22 @@ enum PosterBoardVideo {
             // Compare the product's actual document, not just its class name,
             // so an update does not make every old decoded video unflashable.
             let storedSizes = Self.productDocumentSizes(at: preGenerated)
+            if current.idiom == "ipad" && storedSizes.isEmpty {
+                throw DriftError("这个已解码的视频没有画布记录，是旧版本成品；"
+                    + "请重新解码成竖屏 3:4 或横屏 4:3 后再刷。")
+            }
             if !storedSizes.isEmpty {
                 for stored in storedSizes where !Self.sizeMatches(stored, current) {
-                    throw DriftError("这个已解码的视频有一层是按 \(stored.width)×\(stored.height) 生成的，"
+                    // The wording follows the device: the two fixed canvases
+                    // exist only on iPad; on iPhone a mismatch is a plain
+                    // screen-size mismatch and must not mention them
+                    // (Grace, 2026-12-01).
+                    if current.idiom == "ipad" {
+                        throw DriftError("这个已解码的视频用的是旧画布 \(stored.width)×\(stored.height)，"
+                            + "不是现在的竖屏 3:4 或横屏 4:3；请重新解码后再刷，"
+                            + "否则锁屏会把画面缩放裁切。")
+                    }
+                    throw DriftError("这个已解码的视频是按 \(stored.width)×\(stored.height) 生成的，"
                         + "当前屏幕是 \(current.width)×\(current.height)；请重新解码后再刷，"
                         + "否则锁屏会把画面缩放裁切。")
                 }
@@ -261,15 +248,14 @@ enum PosterBoardVideo {
     /// every one of those size declarations from the same metrics the caml uses.
     private static func writeVideoLoopSkeleton(into root: URL,
                                                metrics: PosterBoardScreenMetrics,
+                                               orientation: VideoOrientation,
                                                depthEffect: Bool,
                                                motionEffect: Bool) throws {
         let fm = FileManager.default
-        let screenClass = metrics.logicalScreenClass
-        // Fix D: the skeleton's size declarations are written in the
-        // document's own units (pixels on iPad, points elsewhere —
-        // see `documentUnits`), so every plane's index and CAML root
-        // agree with the frame document `writeCAML` writes afterwards.
-        let units = Self.documentUnits(for: metrics)
+        let document = Self.videoDocument(for: metrics, orientation: orientation)
+        let screenClass = document.screenClass
+        let units = (width: document.width, height: document.height,
+                     pixels: document.pixels)
         let unitMetrics = PosterBoardScreenMetrics(width: units.width,
                                                    height: units.height,
                                                    scale: metrics.scale,
@@ -331,23 +317,41 @@ enum PosterBoardVideo {
         let units = pixels
             ? "          <key>unitsInPixelsInPlayer</key>\n          <true/>\n"
             : ""
+        // The full Placard index, not the earlier minimal one: the player
+        // reads geometryFlipped, the interaction/guide flags and the loop
+        // markers before it decides how to fit the document. A missing key
+        // falls back to the player's own default, which is what every
+        // screen-sized attempt ran into.
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-          <key>documentWidth</key>
-          <real>\(docWidth)</real>
-          <key>documentHeight</key>
-          <real>\(docHeight)</real>
-          <key>documentResizesToView</key>
-          <true/>
-          <key>scalesToFitInPlayer</key>
-          <true/>
-        \(units)          <key>rootDocument</key>
-          <string>main.caml</string>
-        </dict>
-        </plist>
+        <plist version="1.0"><dict>
+          <key>assetManifest</key><string>assetManifest.caml</string>
+          <key>documentHeight</key><real>\(docHeight)</real>
+          <key>documentResizesToView</key><true/>
+          <key>documentWidth</key><real>\(docWidth)</real>
+          <key>dynamicGuidesEnabled</key><true/>
+          <key>geometryFlipped</key><false/>
+          <key>guidesEnabled</key><true/>
+          <key>interactiveMouseEventsEnabled</key><true/>
+          <key>interactiveShowsCursor</key><true/>
+          <key>interactiveTouchEventsEnabled</key><false/>
+          <key>loopEnd</key><real>0.0</real>
+          <key>loopStart</key><real>0.0</real>
+          <key>loopingEnabled</key><false/>
+          <key>multitouchDisablesMouse</key><false/>
+          <key>multitouchEnabled</key><false/>
+          <key>presentationMouseEventsEnabled</key><true/>
+          <key>presentationShowsCursor</key><true/>
+          <key>presentationTouchEventsEnabled</key><false/>
+          <key>rootDocument</key><string>main.caml</string>
+          <key>savesWindowFrame</key><false/>
+          <key>scalesToFitInPlayer</key><true/>
+          <key>showsTouches</key><true/>
+          <key>snappingEnabled</key><true/>
+          <key>timelineMarkers</key><string>[(null)]</string>
+          <key>touchesColor</key><string>1 1 0 0.8</string>
+        \(units)</dict></plist>
         """
     }
 
@@ -365,12 +369,44 @@ enum PosterBoardVideo {
     /// document multiplied by the display scale throughout — same
     /// composition, different coordinate space — so a falsification
     /// here closes the coordinate-space question itself.
-    private static func documentUnits(for metrics: PosterBoardScreenMetrics)
-        -> (width: Int, height: Int, pixels: Bool) {
+    /// The fixed iPad video canvas. Pocket-Poster and Placard both keep the
+    /// template's `810w-1080h@2x~ipad` class (3:4) and write frames at that
+    /// same ratio; the player then scales the document to the real screen.
+    /// Screen-sized documents and screen classes are what every earlier fix
+    /// tried, and every one of them zoomed.
+    struct VideoDocument {
+        let width: Int
+        let height: Int
+        let pixels: Bool
+        let screenClass: String
+    }
+
+    private static func videoDocument(for metrics: PosterBoardScreenMetrics,
+                                      orientation: VideoOrientation = .portrait) -> VideoDocument {
         guard metrics.idiom == "ipad" else {
-            return (metrics.width, metrics.height, false)
+            return VideoDocument(width: metrics.width, height: metrics.height,
+                                 pixels: false,
+                                 screenClass: metrics.logicalScreenClass)
         }
-        return (metrics.width * metrics.scale, metrics.height * metrics.scale, true)
+        let nativeLong = max(metrics.width, metrics.height) * metrics.scale
+        let longEdge = min(1920, max(2, nativeLong))
+        let shortEdge = max(2, (Int(Double(longEdge) * 0.75) / 2) * 2)
+        switch orientation {
+        case .portrait:
+            return VideoDocument(width: shortEdge, height: longEdge,
+                                 pixels: true,
+                                 screenClass: "810w-1080h@2x~ipad")
+        case .landscape:
+            // Keep the template's proven `810w-1080h@2x~ipad` class even
+            // when the document is landscape: Pocket-Poster does the same
+            // (fixed class, video-sized document) and the player fits the
+            // document to the view. Inventing `1080w-810h@2x~ipad` gives the
+            // player a class it has no template for, which is the likely
+            // reason landscape was not adapting.
+            return VideoDocument(width: longEdge, height: shortEdge,
+                                 pixels: true,
+                                 screenClass: "810w-1080h@2x~ipad")
+        }
     }
 
     private static func rewriteRootCAML(_ data: Data,
@@ -460,11 +496,20 @@ enum PosterBoardVideo {
     /// is unchanged.
     private static func sizeMatches(_ stored: (width: Int, height: Int),
                                     _ current: PosterBoardScreenMetrics) -> Bool {
+        // iPad video products must be one of the two fixed canvases. The
+        // screen-sized documents every build before the orientation choice
+        // wrote (1210×834 and friends) still pass the old "matches the
+        // screen" tolerance, which is exactly how an old decoded item kept
+        // flashing zoomed after the canvas rewrite. Reject them here so the
+        // user is told to decode again instead of silently staging them.
+        if current.idiom == "ipad" {
+            let ratio = Double(stored.width) / Double(max(1, stored.height))
+            return abs(ratio - 0.75) < 0.02 || abs(ratio - 4.0 / 3.0) < 0.02
+        }
         let toleranceW = max(8, current.width / 10)
         let toleranceH = max(8, current.height / 10)
         if abs(stored.width - current.width) <= toleranceW
             && abs(stored.height - current.height) <= toleranceH { return true }
-        guard current.idiom == "ipad" else { return false }
         return abs(stored.width - current.height) <= toleranceH
             && abs(stored.height - current.width) <= toleranceW
     }
@@ -521,14 +566,10 @@ enum PosterBoardVideo {
     }
 
     /// `create_video_loop_files`.
-    private static func generateLoop(plan inputPlan: PosterBoardVideoPlan,
+    private static func generateLoop(plan: PosterBoardVideoPlan,
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
                                      log: @escaping @Sendable (String) -> Void) async throws {
-        var plan = inputPlan
-        if let framing = plan.framing {
-            plan.framing = framing.reoriented(to: capturedMetrics)
-        }
         // The document follows the screen's current orientation, and the
         // framing is moved onto that same ruler. A box measured before a
         // rotation swaps its offsets with the document's width/height; a box
@@ -538,13 +579,15 @@ enum PosterBoardVideo {
             + "(the device's current orientation)")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
         try writeVideoLoopSkeleton(into: root, metrics: metrics,
+                                   orientation: plan.orientation,
                                    depthEffect: plan.depthEffect,
                                    motionEffect: plan.motionEffect)
         log("  → 渲染配置：景深 \(plan.depthEffect ? "开" : "关")、动态 \(plan.motionEffect ? "开" : "关")")
 
         // The reference's path is fixed: the descriptor skeleton's own wallpaper
         // directory, whose `.ca` is what gets replaced.
-        let screenClass = metrics.logicalScreenClass
+        let screenClass = Self.videoDocument(for: metrics,
+                                             orientation: plan.orientation).screenClass
         let wallpaper = root.appendingPathComponent(
             "versions/1/contents/9183.Custom-\(screenClass).wallpaper", conformingTo: .data)
         let floating = wallpaper.appendingPathComponent(
@@ -567,7 +610,7 @@ enum PosterBoardVideo {
         try await writeCAML(video: plan.video,
                             caDirectory: ca,
                             metrics: metrics,
-                            framing: plan.framing,
+                            orientation: plan.orientation,
                             calculationMode: plan.calculationMode.rawValue,
                             reverse: plan.reverse,
                             log: log)
@@ -577,7 +620,7 @@ enum PosterBoardVideo {
     private static func writeCAML(video: URL,
                                   caDirectory: URL,
                                   metrics: PosterBoardScreenMetrics,
-                                  framing: PosterBoardFraming?,
+                                  orientation: VideoOrientation,
                                   calculationMode: String,
                                   reverse: Bool,
                                   log: @escaping @Sendable (String) -> Void) async throws {
@@ -632,50 +675,51 @@ enum PosterBoardVideo {
         // `cover` scales the frames to fill the document; the reference's own
         // default `bounds_scale` is 1.0 and its offsets are 0, so the defaults
         // reproduce it exactly, and a caller wanting travel passes more.
-        let docWidth = metrics.width
-        let docHeight = metrics.height
-        // Fix D (see `documentUnits`): the document is published in
-        // its own units — pixels on iPad, points elsewhere. Every
-        // geometry below is computed in points first (the cover, the
-        // framing, the centres all live on the point ruler the user
-        // framed against) and multiplied by `unitScale` only at the
-        // moment it is written into the CAML / index, so the composed
-        // picture is identical in either space.
-        let units = Self.documentUnits(for: metrics)
-        let unitScale = units.pixels ? Double(metrics.scale) : 1
-        // Frames are stored at the document's own pixel size at most
-        // (Grace, 2026-11-28): a frame larger than the screen can
-        // never be shown sharper than the screen, but the lock-screen
-        // renderer still has to lift every one of its pixels — the
-        // field case was a 304-frame 4K loop stored at 1.1 GB whose
-        // lock screen spun on it forever. The downscale is uniform,
-        // so the aspect — and with it `cover`, the framing and the
-        // preview — is unchanged; only the stored pixels shrink, and
-        // the layer's bounds below name the stored size so the
-        // document stays honest about what it carries.
-        let frameScale = min(1, Double(docWidth * metrics.scale) / Double(width),
-                             Double(docHeight * metrics.scale) / Double(height))
-        let frameWidth = max(1, Int((Double(width) * frameScale).rounded()))
-        let frameHeight = max(1, Int((Double(height) * frameScale).rounded()))
-        if frameScale < 1 {
-            log("  → frames capped to the screen's pixels: "
-                + "\(width)×\(height) → \(frameWidth)×\(frameHeight)")
-        }
-        let cover = max(Double(docWidth) / Double(frameWidth),
+        // The iPad document is the fixed 3:4 video canvas (see
+        // `videoDocument`); iPhone keeps its point screen. Frames on iPad are
+        // composed into that canvas with the user's framing baked in, so the
+        // caml layer and the document are the same size and no cover layer
+        // can be mistaken for the canvas.
+        let document = Self.videoDocument(for: metrics, orientation: orientation)
+        let docWidth = document.width
+        let docHeight = document.height
+        let units = (width: document.width, height: document.height, pixels: document.pixels)
+        let documentLayer = document.pixels
+
+        let frameWidth: Int
+        let frameHeight: Int
+        let cover: Double
+        let layerScale: Double
+        let layerWidth: Double
+        let layerHeight: Double
+        let layerCenterX: Double
+        let layerCenterY: Double
+
+        if documentLayer {
+            frameWidth = docWidth
+            frameHeight = docHeight
+            cover = 1
+            layerScale = 1
+            layerWidth = Double(docWidth)
+            layerHeight = Double(docHeight)
+            layerCenterX = Double(docWidth) / 2
+            layerCenterY = Double(docHeight) / 2
+        } else {
+            let frameScale = min(1, Double(docWidth * metrics.scale) / Double(width),
+                                 Double(docHeight * metrics.scale) / Double(height))
+            frameWidth = max(1, Int((Double(width) * frameScale).rounded()))
+            frameHeight = max(1, Int((Double(height) * frameScale).rounded()))
+            if frameScale < 1 {
+                log("  → frames capped to the screen's pixels: "
+                    + "\(width)×\(height) → \(frameWidth)×\(frameHeight)")
+            }
+            cover = max(Double(docWidth) / Double(frameWidth),
                         Double(docHeight) / Double(frameHeight))
-        // The user's framing rides on the centred cover: their zoom
-        // multiplies it, their drag moves the layer's centre by the
-        // offsets they left in the box. The caml measures the centre
-        // from the BOTTOM of the document (the transform layer's
-        // parent is unflipped), so a picture the user dragged down
-        // the screen subtracts from the centre height here.
-        let layerScale = cover * Self.depthScale * (framing?.scale ?? 1)
-        let centerX = Double(docWidth) / 2 + (framing?.offsetX ?? 0)
-        let centerY = Double(docHeight) / 2 - (framing?.offsetY ?? 0)
-        if let framing, !framing.isDefault {
-            log("  → user framing: scale ×\(String(format: "%.3f", framing.scale)) over cover, "
-                + "offset (\(String(format: "%.1f", framing.offsetX)), "
-                + "\(String(format: "%.1f", framing.offsetY))) points")
+            layerScale = cover * Self.depthScale
+            layerWidth = Double(frameWidth) * layerScale
+            layerHeight = Double(frameHeight) * layerScale
+            layerCenterX = Double(docWidth) / 2
+            layerCenterY = Double(docHeight) / 2
         }
         // The layer is published by name, and `index.xml` has to name the same
         // one — the reference passes the same `layer_name` to both writers.
@@ -688,31 +732,11 @@ enum PosterBoardVideo {
         try? FileManager.default.removeItem(at: assets)
         try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
 
-        // Fix B (Grace, 2026-11-28): the frame document is written
-        // by `videoCAMLHeader`/`videoCAMLFooter` below, NOT by the
-        // generated template pair. The template models the frames
-        // as a transform layer whose bounds are the frame's PIXELS
-        // with a `scale(cover)` transform, inside a document that
-        // declares itself in points — and on iPad the player
-        // renders that pixel layer at the display's scale factor on
-        // top of the declared scale (the field case measured
-        // ≈2.03× on a @2x iPad; fix A — `scalesToFitInPlayer` off —
-        // was falsified by the 2026-11-28 22:01 log, the decode ran
-        // with the flag off and the lock screen still zoomed). Real
-        // packs put every layer in points with no transform layer
-        // at all, so the frame layer below is a plain layer whose
-        // bounds are the cover rect in points; the oversize that
-        // the depth effect parallaxes against is preserved (the
-        // cover rect is larger than the document, and framing still
-        // moves its centre). The per-frame `<values>` entries still
-        // come from the template's `camlFrame` — they carry no
-        // geometry.
-        let layerWidth = Double(frameWidth) * layerScale
-        let layerHeight = Double(frameHeight) * layerScale
         var caml = Self.videoCAMLHeader(docWidth: units.width, docHeight: units.height,
-                                        layerWidth: layerWidth * unitScale,
-                                        layerHeight: layerHeight * unitScale,
-                                        centerX: centerX * unitScale, centerY: centerY * unitScale,
+                                        layerWidth: layerWidth,
+                                        layerHeight: layerHeight,
+                                        centerX: layerCenterX, centerY: layerCenterY,
+                                        documentLayer: documentLayer,
                                         layerName: layerName,
                                         calculationMode: calculationMode,
                                         duration: duration,
@@ -726,8 +750,16 @@ enum PosterBoardVideo {
             // Every decode route (track reader, composition,
             // generator, resumed generator) lands in this one
             // consumer, so the pixel cap above is applied here, once.
-            let stored = Self.scaled(frame, toWidth: frameWidth,
+            let stored: CGImage?
+            if documentLayer {
+                stored = Self.composed(frame, width: docWidth, height: docHeight)
+            } else {
+                stored = Self.scaled(frame, toWidth: frameWidth,
                                      height: frameHeight) ?? frame
+            }
+            guard let stored else {
+                throw DriftError("\(video.lastPathComponent) 的某一帧无法按画布合成。")
+            }
             let jpeg = try Self.jpeg(stored)
             try jpeg.write(to: assets.appendingPathComponent("\(written).jpg"))
             caml += PosterBoardTemplates.camlFrame(index: written)
@@ -737,12 +769,14 @@ enum PosterBoardVideo {
         guard written > 0 else {
             throw DriftError("\(video.lastPathComponent) 没有解码出任何帧。")
         }
-        caml += Self.videoCAMLFooter()
+        caml += Self.videoCAMLFooter(documentLayer: documentLayer)
         try caml.write(to: caDirectory.appendingPathComponent("main.caml"),
                        atomically: true, encoding: .utf8)
-        if units.pixels {
+        if documentLayer {
+            log("  → main.caml: \(orientation.title) canvas \(units.width)×\(units.height) pixels (Placard model)")
+        } else if units.pixels {
             log("  → main.caml: frame layer in pixels "
-                + "\(Self.camlNumber(layerWidth * unitScale))×\(Self.camlNumber(layerHeight * unitScale)) "
+                + "\(Self.camlNumber(layerWidth))×\(Self.camlNumber(layerHeight)) "
                 + "(fix D: pixel-coordinate document)")
         } else {
             log("  → main.caml: frame layer in points "
@@ -785,19 +819,43 @@ enum PosterBoardVideo {
     private static func videoCAMLHeader(docWidth: Int, docHeight: Int,
                                         layerWidth: Double, layerHeight: Double,
                                         centerX: Double, centerY: Double,
+                                        documentLayer: Bool,
                                         layerName: String,
                                         calculationMode: String,
                                         duration: Double, reverse: Bool) -> String {
-        [
+        // Placard's iPad caml (a real, working iPad video wallpaper writer):
+        // a `_FLOATING` root, a `CATransformLayer` named Chip, and the frame
+        // layer as a plain child. Every earlier Drift header used a
+        // `Root Layer` plus an anchorPoint wrapper, which the iPad player
+        // may lay out with its own default canvas instead of ours.
+        if documentLayer {
+            return [
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                "",
+                "<caml xmlns=\"http://www.apple.com/CoreAnimation/1.0\">",
+                "  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" hidden=\"0\" name=\"_FLOATING\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+                "    <sublayers>",
+                "      <CATransformLayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" allowsHitTesting=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"Chip\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+                "        <sublayers>",
+                "          <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"CALayer1\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+                "            <contents type=\"CGImage\" src=\"assets/0.jpg\"/>",
+                "            <animations>",
+                "              <animation type=\"CAKeyframeAnimation\" calculationMode=\"\(calculationMode)\" keyPath=\"contents\" beginTime=\"1e-100\" duration=\"\(duration)\" removedOnCompletion=\"0\" repeatCount=\"inf\" repeatDuration=\"0\" speed=\"1\" timeOffset=\"0\" autoreverses=\"\(reverse ? 1 : 0)\">",
+                "                <values>",
+            ].joined(separator: "\n") + "\n"
+        }
+        let clip = documentLayer ? " masksToBounds=\"1\"" : ""
+        let gravity = documentLayer ? " contentsGravity=\"resizeAspectFill\"" : ""
+        return [
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
             "",
             "<caml xmlns=\"http://www.apple.com/CoreAnimation/1.0\">",
-            "  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"1\" hidden=\"0\" name=\"Root Layer\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
+            "  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\"\(clip) bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"1\" hidden=\"0\" name=\"Root Layer\" position=\"\(docWidth / 2) \(docHeight / 2)\">",
             "    <backgroundColor opacity=\"0\" value=\"1 0 1\"/>",
             "    <sublayers>",
-            "      <CALayer id=\"\(layerName)\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" anchorPoint=\"0 0\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"0\" hidden=\"0\" name=\"\(layerName)\" position=\"0 0\">",
+            "      <CALayer id=\"\(layerName)\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\"\(clip) anchorPoint=\"0 0\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"0\" hidden=\"0\" name=\"\(layerName)\" position=\"0 0\">",
             "        <sublayers>",
-            "          <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(camlNumber(layerWidth)) \(camlNumber(layerHeight))\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"\(layerName)\" position=\"\(camlNumber(centerX)) \(camlNumber(centerY))\">",
+            "          <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\"\(gravity) bounds=\"0 0 \(camlNumber(layerWidth)) \(camlNumber(layerHeight))\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"\(layerName)\" position=\"\(camlNumber(centerX)) \(camlNumber(centerY))\">",
             "            <contents type=\"CGImage\" src=\"assets/0.jpg\"/>",
             "            <animations>",
             "              <animation type=\"CAKeyframeAnimation\" calculationMode=\"\(calculationMode)\" keyPath=\"contents\" beginTime=\"1e-100\" duration=\"\(duration)\" removedOnCompletion=\"0\" repeatCount=\"inf\" repeatDuration=\"0\" speed=\"1\" timeOffset=\"0\" autoreverses=\"\(reverse ? 1 : 0)\">",
@@ -809,8 +867,52 @@ enum PosterBoardVideo {
     /// closings for the point model above, then the same three
     /// LKStates and six transitions the generated footer writes
     /// (they carry no geometry; the wording is the template's own).
-    private static func videoCAMLFooter() -> String {
-        [
+    private static func videoCAMLFooter(documentLayer: Bool = false) -> String {
+        if documentLayer {
+            return [
+                "                </values>",
+                "              </animation>",
+                "            </animations>",
+                "          </CALayer>",
+                "        </sublayers>",
+                "      </CATransformLayer>",
+                "    </sublayers>",
+                "    <states>",
+                "      <LKState name=\"Locked\">",
+                "        <elements/>",
+                "      </LKState>",
+                "      <LKState name=\"Unlock\">",
+                "        <elements/>",
+                "      </LKState>",
+                "      <LKState name=\"Sleep\">",
+                "        <elements/>",
+                "      </LKState>",
+                "    </states>",
+                "    <stateTransitions>",
+                "      <LKStateTransition fromState=\"*\" toState=\"Unlock\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"Unlock\" toState=\"*\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"*\" toState=\"Locked\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"Locked\" toState=\"*\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"*\" toState=\"Sleep\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "      <LKStateTransition fromState=\"Sleep\" toState=\"*\">",
+                "        <elements/>",
+                "      </LKStateTransition>",
+                "    </stateTransitions>",
+                "  </CALayer>",
+                "</caml>",
+            ].joined(separator: "\n") + "\n"
+        }
+        return [
             "                </values>",
             "              </animation>",
             "            </animations>",
@@ -1585,6 +1687,28 @@ enum PosterBoardVideo {
         else { return nil }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    /// Compose one display-oriented frame into the fixed iPad video canvas:
+    /// cover scale, user zoom, and user offset are all baked into the JPEG.
+    /// The caml layer then has no cover rect to be mistaken for the canvas.
+    private static func composed(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        let cover = max(Double(width) / Double(image.width),
+                        Double(height) / Double(image.height))
+        let space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.translateBy(x: Double(width) / 2, y: Double(height) / 2)
+        context.scaleBy(x: cover, y: cover)
+        context.draw(image, in: CGRect(x: -Double(image.width) / 2,
+                                       y: -Double(image.height) / 2,
+                                       width: Double(image.width),
+                                       height: Double(image.height)))
         return context.makeImage()
     }
 

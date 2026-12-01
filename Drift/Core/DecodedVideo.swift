@@ -26,9 +26,8 @@ struct DecodedVideoItem: Identifiable, Equatable {
     let reverse: Bool
     let foreground: Bool
     let calculationMode: PosterBoardCalculationMode
-    /// The decode carried a user framing from the video page's box
-    /// (Grace, 2026-11-23): the product's geometry is the box's.
-    let framed: Bool
+    /// The canvas the decode used: portrait (3:4) or landscape (4:3).
+    let orientation: VideoOrientation
     /// The decode's depth / motion switches (Grace, 2026-11-28),
     /// recorded like the other options so a listed product says
     /// what it carries.
@@ -64,7 +63,7 @@ struct DecodedVideoItem: Identifiable, Equatable {
         }
         if reverse { parts.append("倒放") }
         if foreground { parts.append("前景层") }
-        if framed { parts.append("已调整画面") }
+        parts.append(orientation.title)
         if depthEffect { parts.append("景深效果") }
         if motionEffect { parts.append("动态效果") }
         return parts.joined(separator: " · ")
@@ -88,6 +87,7 @@ struct DecodedVideoItem: Identifiable, Equatable {
         selection.calculationMode = calculationMode
         selection.depthEffect = depthEffect
         selection.motionEffect = motionEffect
+        selection.videoOrientation = orientation
         return selection
     }
 }
@@ -118,10 +118,9 @@ final class DecodedVideoLibrary: ObservableObject {
         var reverse: Bool
         var foreground: Bool
         var calculationMode: String
-        /// Optional on purpose: metas written before the framing
-        /// existed have no such key, and a missing key must read as
-        /// "not framed", never as an unreadable item.
-        var framed: Bool?
+        /// Optional on purpose: metas written before the orientation
+        /// choice existed read as portrait.
+        var orientation: String?
         /// Same reasoning: metas written before the depth / motion
         /// switches existed read as both off.
         var depthEffect: Bool?
@@ -159,7 +158,7 @@ final class DecodedVideoLibrary: ObservableObject {
                 reverse: meta.reverse,
                 foreground: meta.foreground,
                 calculationMode: PosterBoardCalculationMode(rawValue: meta.calculationMode) ?? .linear,
-                framed: meta.framed ?? false,
+                orientation: VideoOrientation(rawValue: meta.orientation ?? "") ?? .portrait,
                 depthEffect: meta.depthEffect ?? false,
                 motionEffect: meta.motionEffect ?? false,
                 frameCount: meta.frameCount,
@@ -182,19 +181,7 @@ final class DecodedVideoLibrary: ObservableObject {
         decodingName = name
         defer { decodingName = nil }
 
-        // Diagnosis (2026-11-26): log the framing THIS decode carries,
-        // at the moment it starts. The decode bakes the selection as it
-        // stands now — an adjustment made while a long decode runs
-        // cannot enter its product — and before this line the log
-        // could not show which side of an adjustment a decode fell on.
-        if let framing = selection.framing, !framing.isDefault {
-            AppLog.op("开始解码：\(name)（带入画面调整：缩放 ×"
-                + "\(String(format: "%.3f", framing.scale))、偏移 ("
-                + "\(String(format: "%.1f", framing.offsetX)), "
-                + "\(String(format: "%.1f", framing.offsetY)))）")
-        } else {
-            AppLog.op("开始解码：\(name)（没有带入画面调整，按默认居中）")
-        }
+        AppLog.op("开始解码：\(name)（画布：\(selection.videoOrientation.title)）")
 
         let fm = FileManager.default
         let id = "\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))"
@@ -237,7 +224,7 @@ final class DecodedVideoLibrary: ObservableObject {
                         reverse: selection.reverse,
                         foreground: selection.foreground,
                         calculationMode: selection.calculationMode.rawValue,
-                        framed: selection.framing.map { !$0.isDefault } ?? false,
+                        orientation: selection.videoOrientation.rawValue,
                         depthEffect: selection.depthEffect,
                         motionEffect: selection.motionEffect,
                         frameCount: frameCount,
@@ -256,7 +243,7 @@ final class DecodedVideoLibrary: ObservableObject {
         // Diagnosis (2026-11-26): the kept product's framing state in
         // the same words as the decode-start line, so a flash of this
         // item later can be matched to the decode that made it.
-        AppLog.info("解码完成入库：\(name)，成品带画面调整：\(meta.framed == true ? "是" : "否")"
+        AppLog.info("解码完成入库：\(name)，画布：\(selection.videoOrientation.title)"
             + "，景深：\(meta.depthEffect == true ? "开" : "关")、动态：\(meta.motionEffect == true ? "开" : "关")")
     }
 

@@ -331,7 +331,8 @@ struct PosterBoardManagerView: View {
         defer { loading = false }
         let result = await PosterBoardManagement.loadManagedEntries(
             tunnelReady: tunnelReady,
-            identityVersion: identity.version) { line in
+            identityVersion: identity.version,
+            identityBuildVersion: identity.buildVersion) { line in
             DriftEngine.shared.log(line)
         }
         entries = result.entries

@@ -535,6 +535,7 @@ enum PosterBoardManagement {
     static func loadManagedEntries(
         tunnelReady: Bool,
         identityVersion: String,
+        identityBuildVersion: String,
         log: @escaping @Sendable (String) -> Void
     ) async -> (entries: [ManagedEntry], source: String, reason: String?) {
         // The tunnel route failing must not dead-end the page when the
@@ -545,7 +546,27 @@ enum PosterBoardManagement {
         // the local enumeration gets its turn; the kernel route below
         // keeps its existing behaviour.
         var tunnelFailure: String?
-        let tunnelAvailable = tunnelReady && !identityVersion.isEmpty
+        // The tunnel read is skipped outright on the segments the
+        // tunnel channels are closed on — the session layer's segment
+        // closures, or both channels' own gates refusing (an iOS
+        // 27.2.1 user hit the attempt failing and falling back three
+        // times in a row; Grace, 2026-12-01). Attempting it there can
+        // only fail, so the page goes straight to the local read and
+        // the skip is logged with its reason.
+        var tunnelSkipReason: String?
+        if let closure = DriftJudge.tunnelSegmentClosure(
+            version: identityVersion, build: identityBuildVersion) {
+            tunnelSkipReason = closure
+        } else if !PosterBoardDirect.isAvailable(
+                    deviceVersion: identityVersion, buildVersion: identityBuildVersion),
+                  !Airlift.isSupported(
+                    deviceVersion: identityVersion, buildVersion: identityBuildVersion) {
+            tunnelSkipReason = "设备系统不在隧道通道的可用范围内（iOS 18.0–27.1 正式版及 27.2 beta 1 / 2）。"
+        }
+        let tunnelAvailable = tunnelReady && !identityVersion.isEmpty && tunnelSkipReason == nil
+        if tunnelReady && !identityVersion.isEmpty, let tunnelSkipReason {
+            log("[管理页] 隧道读取跳过：\(tunnelSkipReason)；直接走本机读取。")
+        }
         if tunnelAvailable {
             switch await tunnelManagedEntries(log: log) {
             case .listed(let entries):
@@ -619,11 +640,23 @@ enum PosterBoardManagement {
     private static func tunnelManagedEntries(
         log: @escaping @Sendable (String) -> Void
     ) async -> TunnelListResult {
+        // Step logs ([管理页隧道], Grace, 2026-12-01): a tunnel read
+        // that came back empty used to say only "未读到", with the
+        // failing step swallowed. Each step now logs what it asked
+        // and what came back, so the next log of this shape names
+        // the step that returned nothing.
         var container = PosterBoardAirlift.cachedContainer
         if container.isEmpty {
-            do { container = try await PosterBoardAirlift.resolveContainer(
-                pairingPath: AppPaths.pairingFile.path) }
-            catch { container = "" }
+            do {
+                container = try await PosterBoardAirlift.resolveContainer(
+                    pairingPath: AppPaths.pairingFile.path)
+                log("[管理页隧道] 容器现读到：\(container)")
+            } catch {
+                log("[管理页隧道] 容器读取失败：\(error.localizedDescription)")
+                container = ""
+            }
+        } else {
+            log("[管理页隧道] 容器用缓存：\(container)")
         }
         guard !container.isEmpty else {
             return .failed("隧道容器未读到，无法列出商店。")
@@ -635,6 +668,7 @@ enum PosterBoardManagement {
                 pairingPath: AppPaths.pairingFile.path,
                 containerPath: container))
         } catch {
+            log("[管理页隧道] 结构版本读取失败：\(error.localizedDescription)")
             return .failed("隧道商店没读到：\(error.localizedDescription)")
         }
         guard !availableGenerations.isEmpty else {
@@ -664,10 +698,13 @@ enum PosterBoardManagement {
                         generation: generation,
                         containerPath: container))
                 }
+                log("[管理页隧道] 结构版本 \(generation)：读到 \(items.count) 条。")
             } catch {
+                log("[管理页隧道] 结构版本 \(generation) 的列表读取失败：\(error.localizedDescription)")
                 continue
             }
         }
+        log("[管理页隧道] 共列出 \(entries.count) 个描述符。")
         return .listed(entries)
     }
 

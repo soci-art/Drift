@@ -19,8 +19,6 @@ struct DriftVideoView: View {
     @State private var importingVideo = false
     @State private var importingPhotos = false
     @State private var pickingFrame = false
-    @State private var adjustingFrame = false
-    @State private var previewingLock = false
     @State private var statusLine: String?
     @State private var videoPreview: UIImage?
     /// The note under the decode button, derived rather than
@@ -89,7 +87,13 @@ struct DriftVideoView: View {
                     VStack(spacing: 14) {
                         introCard
                         filesCard
-                        framingCard
+                        // The canvas choice exists only on iPad: iPhones
+                        // keep their screen canvas, so on a phone the card
+                        // would offer a choice that changes nothing
+                        // (Grace, 2026-12-01).
+                        if PosterBoardVideo.deviceScreenMetrics().idiom == "ipad" {
+                            orientationCard
+                        }
                         optionsCard
                         decodeCard
                         applyCard
@@ -113,7 +117,6 @@ struct DriftVideoView: View {
                         // A freeze frame belongs to its video: a new
                         // video invalidates the old pick.
                         selection.thumbnail = nil
-                        selection.framing = nil
                     }
                 } onCancel: {
                     importingVideo = false
@@ -124,26 +127,6 @@ struct DriftVideoView: View {
                     importFromPhotos(result)
                 } onCancel: {
                     importingPhotos = false
-                }
-            }
-            .fullScreenCover(isPresented: $previewingLock) {
-                if let video = selection.video {
-                    VideoLockPreviewView(videoURL: video, framing: selection.framing)
-                }
-            }
-            .fullScreenCover(isPresented: $adjustingFrame) {
-                if let video = selection.video {
-                    VideoFramingView(videoURL: video, initial: selection.framing) { framing in
-                        selection.framing = framing
-                        // Diagnosis (2026-11-26): the value the page is
-                        // now holding, so the decode-start line can be
-                        // checked against what the framing page handed
-                        // back.
-                        AppLog.info("视频页已记下画面调整：缩放 ×"
-                            + "\(String(format: "%.3f", framing.scale))、偏移 ("
-                            + "\(String(format: "%.1f", framing.offsetX)), "
-                            + "\(String(format: "%.1f", framing.offsetY)))")
-                    }
                 }
             }
             .sheet(isPresented: $pickingFrame) {
@@ -203,7 +186,6 @@ struct DriftVideoView: View {
                         PosterBoard.clearFiles(in: PosterBoard.thumbnailDirectory)
                         selection.video = nil
                         selection.thumbnail = nil
-                        selection.framing = nil
                         videoPreview = nil
                     } label: { Image(systemName: "trash") }
                     .driftGlassButton()
@@ -264,10 +246,9 @@ struct DriftVideoView: View {
     }
 
 
-    /// The decode step as its own card, below the framing card
-    /// (Grace, 2026-11-23): the flow down the page is the order
-    /// the work happens — pick, frame, then decode, and the
-    /// decode carries the framing settled above it.
+    /// The decode step as its own card, below the orientation card:
+    /// pick, choose the canvas, then decode; the decode carries the
+    /// orientation settled above it.
     private var decodeCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("解码").font(.subheadline.weight(.semibold))
@@ -330,35 +311,20 @@ struct DriftVideoView: View {
         }
     }
 
-    /// The framing step (Grace, 2026-11-23): after the pick,
-    /// before the decode — the decode is where the box's geometry
-    /// is written into the product, so the adjustment has to be
-    /// settled by then. The box only bites on the looping shape;
-    /// the live-photo shape is laid out by the system.
-    private var framingCard: some View {
+    /// The canvas choice: portrait (3:4) or landscape (4:3). The decode
+    /// bakes the video into the chosen canvas; there is no per-picture
+    /// adjustment or preview step any more.
+    private var orientationCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("调整画面").font(.subheadline.weight(.semibold))
-            Text(selection.framing?.isDefault == false
-                 ? "已调整：按你定的样子生成、刷入"
-                 : "还没调整：现在是居中裁剪")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("按本机屏幕出框，框里就是刷上锁屏的样子：拖动移位置、双指缩放定裁剪，框外压暗的部分会被裁掉。循环模式用得上这个框；非循环（实况照片式）的画面由系统自己铺满。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Button { adjustingFrame = true } label: {
-                    Label("调整", systemImage: "crop")
-                        .frame(maxWidth: .infinity)
+            Text("画布方向").font(.subheadline.weight(.semibold))
+            Picker("画布方向", selection: $selection.videoOrientation) {
+                ForEach(VideoOrientation.allCases) { orientation in
+                    Text(orientation.title).tag(orientation)
                 }
-                .driftGlassButton()
-                .disabled(selection.video == nil)
-                Button { previewingLock = true } label: {
-                    Label("预览锁屏效果", systemImage: "lock.display")
-                        .frame(maxWidth: .infinity)
-                }
-                .driftGlassButton()
-                .disabled(selection.video == nil)
             }
-            Text("预览只看锁屏：按本机屏幕大小，带着你定的框。")
+            .pickerStyle(.segmented)
+            .disabled(selection.video == nil)
+            Text("竖屏用 3:4 画布，横屏用 4:3 画布。解码按这里选的画布生成，刷上后锁屏按系统比例铺满。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -557,7 +523,6 @@ struct DriftVideoView: View {
         importPicked([staging], into: PosterBoard.videoDirectory) { url in
             selection.video = url
             selection.thumbnail = nil
-            selection.framing = nil
         }
     }
 
@@ -599,7 +564,6 @@ struct DriftVideoView: View {
                 importPicked([staging], into: PosterBoard.videoDirectory) { url in
                     selection.video = url
                     selection.thumbnail = nil
-                    selection.framing = nil
                 }
             }
         }
