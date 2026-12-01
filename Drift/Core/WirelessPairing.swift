@@ -70,6 +70,21 @@ final class WirelessPairing: NSObject, ObservableObject, NetServiceDelegate {
     /// pairing UI can name that exact row instead of repeating the literal.
     static var displayName: String { hostName }
 
+    /// Wireless self-pairing rides iOS 27's RemotePairing and nothing
+    /// else (Grace, 2026-12-01): on any other major system version the
+    /// feature stays off — `start()` refuses and the pages show
+    /// `unsupportedNotice` where the pairing controls would be.
+    static var isSupported: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
+    }
+
+    /// The line the pages show in place of the pairing controls when
+    /// this device is not running iOS 27.
+    static var unsupportedNotice: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "无线自配对只支持 iOS 27 系统，当前系统是 iOS \(version.majorVersion).\(version.minorVersion)，请改用导入配对文件的方式。"
+    }
+
     /// Where the altIRK from the last successful run is kept.  `al_pairing_run_host`
     /// accepts it back so the host keeps the same trusted identity across runs;
     /// without it every run is a brand-new host to the device.
@@ -128,6 +143,10 @@ final class WirelessPairing: NSObject, ObservableObject, NetServiceDelegate {
     ///
     /// Re-entrant calls are ignored while a run is advertising.
     func start() {
+        guard Self.isSupported else {
+            phase = .failed(Self.unsupportedNotice)
+            return
+        }
         guard !isRunning else { return }
         phase = .advertising
         serviceName = nil

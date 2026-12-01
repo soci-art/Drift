@@ -321,8 +321,12 @@ struct FirstRunView: View {
                     actionCard(icon: "doc.badge.plus", title: "导入配对文件") {
                         showPairingImporter = true
                     }
-                    actionCard(icon: "wifi", title: "不用电脑配对") {
-                        wirelessPair.start()
+                    if WirelessPairing.isSupported {
+                        actionCard(icon: "wifi", title: "不用电脑配对") {
+                            wirelessPair.start()
+                        }
+                    } else {
+                        NativeNote(WirelessPairing.unsupportedNotice)
                     }
                     NativeNote("没有电脑工具？也可以在电脑上配对（idevicepair、Sideloadly——手机弹窗时点「信任」），把 .plist 配对文件发到这台 iPhone，在上面导入。")
                 }
