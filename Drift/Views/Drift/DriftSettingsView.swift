@@ -36,6 +36,9 @@ struct DriftSettingsView: View {
     @State private var recordBusy = false
     @ObservedObject private var updateChecker = AppUpdateChecker.shared
     @AppStorage(PosterBoardBackup.lowSpaceExperimentEnabledKey) private var lowSpaceExperimentEnabled = false
+    /// The Home page's method pick, read from the same storage so the
+    /// status block below follows it live (Grace, 2026-11-30).
+    @AppStorage(DriftJudge.manualKey) private var manualPickRaw: String?
     @State private var cacheBreakdown: AppCache.Breakdown?
     @State private var confirmClearCache = false
     /// Restore's retained PosterBoard copy (the first pre-apply baseline).
@@ -69,7 +72,7 @@ struct DriftSettingsView: View {
                 aboutEntrySection
                 announcementSection
                 connectionSection
-                localRouteSection
+                methodStatusSection
                 lowSpaceExperimentSection
                 baselineSection
                 kernelBackupSection
@@ -308,13 +311,80 @@ struct DriftSettingsView: View {
         }
     }
 
-    // MARK: - In-process route
+    // MARK: - Method status
 
-    /// The in-process route's premise, shown where the user can act on it:
-    /// whether this system is in range, and which App Group the installed
-    /// signing profile actually granted.
-    private var localRouteSection: some View {
-        Section("本机直刷") {
+    private var methodPick: DriftMethodPick { DriftMethodPick.fromStored(manualPickRaw) }
+
+    /// Which channel's status the block shows. A manual pick shows its own
+    /// channel. 自动选择 mirrors the judge's in-process order — the kernel
+    /// channel on its band first (it asks least of the user), then the
+    /// local channel; the tunnel channels and restore need a device
+    /// identity read, so when neither in-process channel is ready the
+    /// block stays on the local rows and says the rest is judged on Home.
+    private enum MethodStatusChannel {
+        case local, kernel, direct, airlift, restore
+
+        var title: String {
+            switch self {
+            case .local: return "本机直刷"
+            case .kernel: return "内核直刷"
+            case .direct: return "免注销直刷"
+            case .airlift: return "注销直刷"
+            case .restore: return "恢复刷"
+            }
+        }
+    }
+
+    private var statusChannel: MethodStatusChannel {
+        switch methodPick {
+        case .local: return .local
+        case .kernel: return .kernel
+        case .noRespring: return .direct
+        case .respring: return .airlift
+        case .restore: return .restore
+        case .auto:
+            return KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
+                ? .kernel : .local
+        }
+    }
+
+    /// True when 自动选择 has no in-process answer either: the block then
+    /// names the remaining channels instead of pretending a resolution.
+    private var autoFallsThrough: Bool {
+        methodPick == .auto
+            && !KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
+            && !WorseQueryEscape.isAvailable(deviceVersion: WorseQueryEscape.processVersion,
+                                             buildVersion: WorseQueryEscape.processBuildVersion)
+    }
+
+    /// The status block follows the Home page's method pick live (Grace,
+    /// 2026-11-30). It used to be hardcoded to the local channel, which
+    /// told an iOS 17.1.1 user "not supported" while the kernel channel
+    /// on the same device worked fine.
+    private var methodStatusSection: some View {
+        Section(statusChannel.title) {
+            HStack {
+                Label("刷入方式", systemImage: "shuffle")
+                Spacer()
+                Text(methodPick.label)
+                    .foregroundStyle(.secondary)
+            }
+            switch statusChannel {
+            case .local: localStatusRows
+            case .kernel: kernelStatusRows
+            case .direct: tunnelStatusRows(direct: true)
+            case .airlift: tunnelStatusRows(direct: false)
+            case .restore: restoreStatusRows
+            }
+            if autoFallsThrough {
+                Text("自动选择在本机和内核都不满足时，还会依次看免注销直刷、注销直刷和恢复刷，具体走哪条以首页的判断为准。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localStatusRows: some View {
             HStack {
                 Label("系统版本", systemImage: "iphone")
                 Spacer()
@@ -354,7 +424,89 @@ struct DriftSettingsView: View {
             }
             Text("iOS 26.0–26.6.1 使用 bad_query，不需要 App Group；其余支持版本使用 worse_query，需要当前进程实际带有可打开的组。组名通过 SecTask 从当前进程的签名权限中读取。")
                 .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var kernelStatusRows: some View {
+        let premise = KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion)
+        HStack {
+            Label("系统版本", systemImage: "iphone")
+            Spacer()
+            Text("\(SystemVersionName.display(version: WorseQueryEscape.processVersion, build: WorseQueryEscape.processBuildVersion))\(premise.inBand ? "（在范围内）" : "（不在范围内）")")
+                .foregroundStyle(.secondary)
         }
+        HStack {
+            Label("机型", systemImage: "cpu")
+            Spacer()
+            Text("\(KernelDirectPremise.modelIdentifier)\(premise.chipCovered ? "（在支持表内）" : "（不在支持表里）")")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("生效方式", systemImage: "hand.tap")
+            Spacer()
+            Text("刷完上滑关闭 PosterBoard")
+                .foregroundStyle(.secondary)
+        }
+        Text("内核直刷只支持 iOS 17.0–17.7.x 与 18.0–18.7.1，机型要在支持表内；不用配对、不用隧道，对签名没要求。")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func tunnelStatusRows(direct: Bool) -> some View {
+        HStack {
+            Label("生效方式", systemImage: "hand.tap")
+            Spacer()
+            Text(direct ? "只重启 PosterBoard，不注销" : "注销后生效")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("配对文件", systemImage: "link")
+            Spacer()
+            Text(session.paired ? "已导入" : "未导入")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("隧道状态", systemImage: "antenna.radiowaves.left.and.right")
+            Spacer()
+            Text(tunnelMonitor.status == .ready ? "隧道已连通"
+                 : tunnelMonitor.status == .interfaceUp ? "接口已就绪，等待对端回应"
+                 : "未检测到隧道")
+                .foregroundStyle(.secondary)
+        }
+        Text("能不能用还要看设备系统版本与构建号，刷入时首页会按设备实际版本判断；配对与隧道在上方就能配好。")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var restoreStatusRows: some View {
+        HStack {
+            Label("系统版本", systemImage: "iphone")
+            Spacer()
+            Text("\(SystemVersionName.display(version: WorseQueryEscape.processVersion, build: WorseQueryEscape.processBuildVersion))\(DriftJudge.isRestoreSegment(version: WorseQueryEscape.processVersion) ? "（在范围内）" : "（不在范围内）")")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("生效方式", systemImage: "hand.tap")
+            Spacer()
+            Text("重启生效")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("配对文件", systemImage: "link")
+            Spacer()
+            Text(session.paired ? "已导入" : "未导入")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("隧道状态", systemImage: "antenna.radiowaves.left.and.right")
+            Spacer()
+            Text(tunnelMonitor.status == .ready ? "隧道已连通"
+                 : tunnelMonitor.status == .interfaceUp ? "接口已就绪，等待对端回应"
+                 : "未检测到隧道")
+                .foregroundStyle(.secondary)
+        }
+        Text("恢复刷只支持 iOS 27 这一代：拉取设备备份、只换壁纸再写回；要配对文件与隧道齐备，刷入前会再让你确认。")
+            .font(.caption).foregroundStyle(.secondary)
     }
 
     // MARK: - Bounded low-space backup experiment
