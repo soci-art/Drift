@@ -35,6 +35,9 @@ struct PosterBoardLocalReceipt: Codable, Identifiable, Equatable, Sendable {
     /// Which channel wrote it. Missing in records written by 3.0.0, which
     /// only ever wrote local receipts — those decode as 本机直刷.
     var channel: PosterBoardReceiptChannel? = nil
+    /// 原样写兜底（施工单 2026-12-02）落下的记录带这一行说明；普通写入
+    /// 与历史记录都是 nil，解码不受影响。
+    var note: String? = nil
 
     var path: String { parent + "/" + folderName }
 
@@ -46,7 +49,8 @@ struct PosterBoardLocalReceipt: Codable, Identifiable, Equatable, Sendable {
 
     var summary: String {
         let identifier = numericID > 0 ? " · #\(numericID)" : ""
-        return "\(pack) · \(extensionID) · 代际 \(generation)\(identifier)"
+        let annotation = note.map { " · \($0)" } ?? ""
+        return "\(pack) · \(extensionID) · 代际 \(generation)\(identifier)\(annotation)"
     }
 }
 
@@ -69,7 +73,8 @@ enum PosterBoardLocalReceipts {
                  generation: generation(from: placed.parent),
                  folderName: placed.folderName,
                  numericID: placed.numericID,
-                 parent: placed.parent)
+                 parent: placed.parent,
+                 note: placed.note)
     }
 
     /// The descriptors a tunnel run actually wrote. Only the confirmed ones
@@ -80,6 +85,9 @@ enum PosterBoardLocalReceipts {
         let extensionID: String
         let folderName: String
         let numericID: Int
+        /// 原样写兜底的目标目录；nil 走 `descriptorsParentPath` 的老路。
+        let parent: String? = nil
+        let note: String? = nil
     }
 
     static func remember(_ writes: [TunnelWrite],
@@ -96,10 +104,11 @@ enum PosterBoardLocalReceipts {
                      generation: structureVersion,
                      folderName: write.folderName,
                      numericID: write.numericID,
-                     parent: PosterBoard.descriptorsParentPath(
+                     parent: write.parent ?? PosterBoard.descriptorsParentPath(
                         container: container,
                         structureVersion: structureVersion,
-                        extensionID: write.extensionID))
+                        extensionID: write.extensionID),
+                     note: write.note)
         }
     }
 
@@ -112,6 +121,7 @@ enum PosterBoardLocalReceipts {
         let folderName: String
         let numericID: Int
         let parent: String
+        let note: String? = nil
     }
 
     static func remember(_ writes: [KernelWrite], confirmed: Set<String>) {
@@ -123,7 +133,8 @@ enum PosterBoardLocalReceipts {
                      generation: generation(from: write.parent),
                      folderName: write.folderName,
                      numericID: write.numericID,
-                     parent: write.parent)
+                     parent: write.parent,
+                     note: write.note)
         }
     }
 
@@ -133,7 +144,8 @@ enum PosterBoardLocalReceipts {
                                  generation: Int,
                                  folderName: String,
                                  numericID: Int,
-                                 parent: String) {
+                                 parent: String,
+                                 note: String? = nil) {
         lock.lock()
         defer { lock.unlock() }
         var records = loadLocked()
@@ -146,7 +158,8 @@ enum PosterBoardLocalReceipts {
             folderName: folderName,
             numericID: numericID,
             parent: parent,
-            channel: channel))
+            channel: channel,
+            note: note))
         saveLocked(records)
     }
 

@@ -502,10 +502,17 @@ extension PosterBoard {
                     + error.localizedDescription)
             }
         }
+        // 原样写兜底要用：每个包目录 → 它在 Drift 里选定的出现位置。
+        // `rawPackFolders` 只装壁纸包：交付容器文件的模板本来就可能一个描述符
+        // 都没有，那不是要兜底的包。
+        var rawExtensions: [String: String] = [:]
+        var rawPackFolders: Set<String> = []
         for (index, tendie) in selection.tendies.enumerated() {
             // Deterministic, not `uuid4()`: see this type's divergence note.
             let destination = workingDirectory.appendingPathComponent(
                 String(format: "%03d-%@", index, sanitised(tendie.name)), conformingTo: .data)
+            rawExtensions[destination.lastPathComponent] = tendie.posterType.extensionBundleID
+            rawPackFolders.insert(destination.lastPathComponent)
             log("  → unpacking \(tendie.name) (\(tendie.summary))")
             do {
                 try tendie.extract(to: destination)
@@ -531,6 +538,8 @@ extension PosterBoard {
                 conformingTo: .data)
             log("  → configuring template \(template.title) (\(template.summary))")
             try template.extract(to: destination)
+            rawExtensions[destination.lastPathComponent] =
+                PosterBoardPosterType.collections.extensionBundleID
             convertLegacyPack(template.title, at: destination, log: log)
         }
 
@@ -548,9 +557,42 @@ extension PosterBoard {
         //    does not exist, and a duplicated identity under an unknown provider
         //    is one more thing the store has to reconcile on boot — with a
         //    rebuild, i.e. every wallpaper gone, as the outcome when it cannot.
+        // 原样写兜底（施工单 2026-12-02）：先按包判断哪些包的描述符枚举为 0。
+        // 这类包不进 walk（裸载荷会被摆到商店根上），改由兜底对齐后编进增量；
+        // 有描述符的包行为与日志一律不变。
+        var rawFolders: Set<String> = []
+        for child in PosterBoardAirlift.directories(workingDirectory) {
+            let folder = child.lastPathComponent
+            guard rawPackFolders.contains(folder),
+                  let extensionID = rawExtensions[folder] else { continue }
+            let found = PosterBoardAirlift.findDescriptors(
+                in: child, defaultExtension: extensionID, log: { _ in })
+            if found.isEmpty { rawFolders.insert(folder) }
+        }
+
         var builder = PosterBoardBuilder(structureVersion: version, log: log)
-        try builder.walk(currentPath: workingDirectory, restorePath: "", isAdding: false)
+        for child in PosterBoardAirlift.directories(workingDirectory)
+        where !rawFolders.contains(child.lastPathComponent) {
+            try builder.walk(currentPath: child, restorePath: "", isAdding: false)
+        }
         payloads.append(contentsOf: builder.payloads)
+
+        // 恢复路没有单独的写入点，编进增量就是它的写入：整棵树按对齐后的
+        // 商店相对路径逐文件编进 payload，标识保留包自带，不随机化。
+        if !rawFolders.isEmpty {
+            let raw = try PosterBoardRawWrite.restorePayloads(
+                workingDirectory: workingDirectory,
+                structureVersion: version,
+                extensionsByFolder: rawExtensions,
+                defaultExtension: PosterBoardPosterType.collections.extensionBundleID,
+                folders: rawFolders,
+                log: log)
+            if !raw.isEmpty {
+                log("原样写兜底：本轮有 \(rawFolders.count) 个包的描述符枚举为 0，"
+                    + "改用对齐后的整棵树编进增量（\(raw.count) 个文件），不写数据库登记")
+                payloads.append(contentsOf: raw)
+            }
+        }
 
         // 6. The database.  A wallpaper that is not in it does not exist.
         //
