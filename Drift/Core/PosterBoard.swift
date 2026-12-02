@@ -512,7 +512,10 @@ extension PosterBoard {
             let destination = workingDirectory.appendingPathComponent(
                 String(format: "%03d-%@", index, sanitised(tendie.name)), conformingTo: .data)
             rawExtensions[destination.lastPathComponent] = tendie.posterType.extensionBundleID
-            rawPackFolders.insert(destination.lastPathComponent)
+            // 容器类包不走原样写兜底（施工单三.5），维持 walk 对容器的现状。
+            if !tendie.isContainer && !tendie.isUnsafeContainer {
+                rawPackFolders.insert(destination.lastPathComponent)
+            }
             log("  → unpacking \(tendie.name) (\(tendie.summary))")
             do {
                 try tendie.extract(to: destination)
