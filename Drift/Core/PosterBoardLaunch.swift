@@ -36,17 +36,25 @@ enum PosterBoardLaunch {
     }
 
     /// The launch path that last visibly took Drift out of the foreground
-    /// on this device, remembered for the rest of the process. Which path
-    /// works is a property of the device + system build, not of the call:
-    /// on Grace's iPhone (iOS 27.2 beta 2, log of 2026-12-03) the
-    /// SpringBoardServices request was accepted every time yet never once
-    /// performed the switch, while LaunchServices worked every time — the
-    /// old order burned two 1.2 s waits on the dead path before reaching
-    /// the working one, and the management page's old fire-and-forget
-    /// `open()` stopped at the first "accepted" and never switched at all.
-    /// Trying the remembered winner first makes repeat opens take a
-    /// single check; the full order still runs whenever it fails.
-    private static var lastWorkingPathName: String?
+    /// on this device, persisted across launches. Which path works is a
+    /// property of the device + system build, not of the call: on Grace's
+    /// iPhone (iOS 27.2 beta 2, log of 2026-12-03) the SpringBoardServices
+    /// request was accepted every time yet never once performed the
+    /// switch, while LaunchServices worked every time — the old order
+    /// burned two 1.2 s waits on the dead path before reaching the working
+    /// one, and the management page's old fire-and-forget `open()` stopped
+    /// at the first "accepted" and never switched at all. Trying the
+    /// remembered winner first makes repeat opens take a single check;
+    /// the full order still runs whenever it fails, and a new winner
+    /// overwrites the stored one, so a system update that changes which
+    /// path works costs one slow open and then self-heals. (First cut of
+    /// this kept the memory in-process only; Grace pointed out that an
+    /// app restart lost it and the wait came back, 2026-12-03.)
+    private static let workingPathKey = "DriftPosterBoardLaunchWorkingPath"
+    private static var lastWorkingPathName: String? {
+        get { UserDefaults.standard.string(forKey: workingPathKey) }
+        set { UserDefaults.standard.set(newValue, forKey: workingPathKey) }
+    }
 
     // MARK: - Call sites
 
