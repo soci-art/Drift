@@ -144,12 +144,16 @@ enum PosterBoardAirlift {
             structureVersion: structureVersion, preItems: preItems)
         log(versionSource)
         let providersSeen = Set((preItems ?? []).map(\.extension))
+        // 原样写兜底的防重复刷：写前枚举已经看到的描述符，跳过、不重写。
+        let preKeys = Set((preItems ?? []).map { "\($0.extension)/\($0.uuid)" })
+        var rawKeys: Set<String> = []
 
         var injected = 0
         /// What actually landed, as (pack, provider, descriptor id, numeric
         /// identifier) — the post-write enumeration is checked against exactly
         /// this set, and the confirmed subset becomes the management receipts.
-        var written: [(pack: String, extensionID: String, uuid: String, numericID: Int)] = []
+        var written: [(pack: String, extensionID: String, uuid: String, numericID: Int,
+                       parent: String?, note: String?)] = []
 
         // Progress is counted per descriptor, not per pack. A pack is a loop over
         // its descriptors, and each of those opens its own tunnel and syncs its
@@ -189,8 +193,43 @@ enum PosterBoardAirlift {
                 let descriptors = findDescriptors(in: stage,
                                                 defaultExtension: source.defaultExtension,
                                                 log: log)
-                guard !descriptors.isEmpty else {
-                    throw DriftError("在 \(source.name) 中没有找到壁纸描述文件。")
+                if descriptors.isEmpty {
+                    // 原样写兜底（施工单 2026-12-02）：枚举为 0 不再终止，
+                    // 整棵载荷树按自带结构写进商店当前代，系统自己收录。
+                    let plan = try PosterBoardRawWrite.plan(
+                        root: stage, packName: source.name,
+                        defaultExtension: source.defaultExtension,
+                        container: container, generation: structureVersion, log: log)
+                    for (position, unit) in plan.units.enumerated() {
+                        guard !preKeys.contains(unit.key) else {
+                            log("  原样写：\(unit.key) 已经在商店里，跳过（防重复刷）")
+                            continue
+                        }
+                        do {
+                            try await Airlift.injectFolder(
+                                pairingPath: pairingPath,
+                                folderPath: unit.source.path,
+                                targetParentDir: unit.parent,
+                                destName: unit.name)
+                            injected += 1
+                            written.append((pack: source.name,
+                                            extensionID: unit.extensionID,
+                                            uuid: unit.name,
+                                            numericID: unit.numericID,
+                                            parent: unit.parent,
+                                            note: "原样写"))
+                            rawKeys.insert(unit.key)
+                            done += 1
+                            log("  原样写 ✅ \(position + 1)/\(plan.units.count) → \(unit.key)")
+                            progress(overall(done))
+                        } catch {
+                            cachedContainer = ""
+                            done += 1
+                            progress(overall(done))
+                            log("  ❌ 原样写 \(unit.key): \(error.localizedDescription)")
+                        }
+                    }
+                    continue
                 }
                 log("  \(descriptors.count) descriptor(s)")
 
@@ -224,7 +263,8 @@ enum PosterBoardAirlift {
                         written.append((pack: source.name,
                                         extensionID: descriptor.extensionID,
                                         uuid: target,
-                                        numericID: numericID))
+                                        numericID: numericID,
+                                        parent: nil, note: nil))
                         done += 1
                         log("  ✅ \(position + 1)/\(descriptors.count) → \(descriptor.extensionID)")
                         progress(overall(done))
@@ -265,11 +305,16 @@ enum PosterBoardAirlift {
         PosterBoardLocalReceipts.remember(
             written.map { PosterBoardLocalReceipts.TunnelWrite(
                 pack: $0.pack, extensionID: $0.extensionID,
-                folderName: $0.uuid, numericID: $0.numericID) },
-            confirmed: verification.confirmed,
+                folderName: $0.uuid, numericID: $0.numericID,
+                parent: $0.parent, note: $0.note) },
+            // 原样写条目由本通道自己的暂存校验确认落盘；商店枚举数不到也让
+            // 它进回执，否则管理页看不到、删不掉（施工单验收 4）。
+            confirmed: verification.confirmed.union(rawKeys),
             container: container,
             structureVersion: structureVersion,
             channel: .airlift)
+        PosterBoardRawWrite.logRecheck(rawKeys: rawKeys,
+                                      confirmed: verification.confirmed, log: log)
 
         log("Respring so PosterBoard re-reads the store…")
         // The injections are the queue, so the bar is full before the respring;

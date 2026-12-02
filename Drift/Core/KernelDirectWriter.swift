@@ -50,6 +50,8 @@ enum KernelDirectWriter {
         /// the receipt journal (#334).
         let pack: String
         let numericID: Int
+        /// 原样写兜底落下的条目带这一行说明；普通写入是 nil。
+        var note: String? = nil
     }
 
     private struct PreparedDescriptor {
@@ -184,6 +186,8 @@ enum KernelDirectWriter {
         let planned = max(1, sources.reduce(0) { $0 + $1.plannedDescriptors })
         log("[内核写入] 计划统计：\(sources.count) 个包，预计 \(planned) 个描述符")
         var prepared: [PreparedDescriptor] = []
+        /// 描述符枚举为 0 的包，等代际选定后再对齐落点。
+        var rawSources: [(name: String, stage: URL, defaultExtension: String)] = []
 
         for (sourceIndex, source) in sources.enumerated() {
             log("[内核写入] [\(sourceIndex + 1)/\(sources.count)] \(source.name)")
@@ -206,8 +210,13 @@ enum KernelDirectWriter {
             )
             log(String(format: "[内核写入] 描述符枚举完成：\(source.name)，找到 %d 个，耗时 %.2f 秒",
                        descriptors.count, Date().timeIntervalSince(discoveryStarted)))
-            guard !descriptors.isEmpty else {
-                throw DriftError("在「\(source.name)」中没有找到壁纸描述文件。")
+            if descriptors.isEmpty {
+                // 原样写兜底（施工单 2026-12-02）：五种找法全落空时不再
+                // 报错，先记住这一包的暂存树——落点要用到商店里真实的代际
+                // 目录，所以等代际选定后再对齐。
+                rawSources.append((name: source.name, stage: stage,
+                                   defaultExtension: source.defaultExtension))
+                continue
             }
 
             for (index, descriptor) in descriptors.enumerated() {
@@ -249,19 +258,32 @@ enum KernelDirectWriter {
             }
         }
 
-        guard !prepared.isEmpty else {
+        guard !prepared.isEmpty || !rawSources.isEmpty else {
             throw DriftError("没有找到可安装的 PosterBoard 描述符。")
         }
 
         let requiredProviders = Set(prepared.map(\.extensionID))
+            .union(rawSources.map(\.defaultExtension))
         let generations = (structureVersions.isEmpty
             ? generationDirectories(in: storePath)
             : structureVersions)
             .filter { $0 > 0 }
             .sorted(by: >)
-        guard let generation = chooseGeneration(
-            generations, required: requiredProviders, storePath: storePath
-        ) else {
+        let chosenGeneration: Int?
+        if let existing = chooseGeneration(
+            generations, required: requiredProviders, storePath: storePath) {
+            chosenGeneration = existing
+        } else if !rawSources.isEmpty, let newest = generations.first {
+            // 原样写的扩展归属可能本来就不在商店里；兜底路允许按需建目录，
+            // 但把这件事明写进日志，不让「新建 provider 目录」静默发生。
+            chosenGeneration = newest
+            log("[内核写入] 原样写兜底：商店没有同时包含 "
+                + requiredProviders.sorted().joined(separator: "、")
+                + " 的代际，改用最新代际 \(newest)；缺失的扩展目录由原样写按需新建")
+        } else {
+            chosenGeneration = nil
+        }
+        guard let generation = chosenGeneration else {
             throw DriftError("设备商店没有同时包含本轮所需 provider 的结构版本："
                 + requiredProviders.sorted().joined(separator: "、")
                 + "。拒绝创建虚假的 provider 目录。")
@@ -272,20 +294,39 @@ enum KernelDirectWriter {
         let systemImportOnly = usesSystemImportOnly(deviceVersion: deviceVersion)
         if systemImportOnly {
             log("[系统导入] iOS \(deviceVersion)：只发布描述符，不写数据库登记，交给 PosterBoard 自行扫描导入")
-        } else {
+        } else if !prepared.isEmpty {
             var databaseIsDirectory: ObjCBool = false
             guard manager.fileExists(atPath: databaseURL.path, isDirectory: &databaseIsDirectory),
                   !databaseIsDirectory.boolValue else {
                 throw DriftError("结构版本 \(generation) 中不存在设备现有数据库：\(databaseURL.path)")
             }
+        } else {
+            log("[内核写入] 本轮只有原样写条目：不写数据库登记，交给系统自行扫描收录")
         }
 
         log("[内核写入] PosterBoard 容器：\(canonicalContainer)")
         log("[内核写入] 商店目录：\(storePath)")
         log("[内核写入] 采用结构版本：\(generation)")
         log("[内核写入] 实际 provider：\(requiredProviders.sorted().joined(separator: "、"))")
-        if !systemImportOnly {
+        if !systemImportOnly, !prepared.isEmpty {
             log("[内核数据库] 目标：\(databaseURL.path)")
+        }
+
+        // 原样写：对交代际、对齐落点。标识保留包自带，不随机化。
+        var rawPrepared: [(pack: String, unit: PosterBoardRawWrite.Unit)] = []
+        for raw in rawSources {
+            let plan = try PosterBoardRawWrite.plan(
+                root: raw.stage, packName: raw.name,
+                defaultExtension: raw.defaultExtension,
+                container: canonicalContainer, generation: generation,
+                log: { log("[内核写入] " + $0) })
+            for unit in plan.units {
+                guard PosterBoard.managedProviders.contains(unit.extensionID) else {
+                    throw DriftError("原样写的扩展归属不是受支持的 provider：\(unit.extensionID)"
+                        + "（「\(raw.name)」）。请到壁纸包页调整它的出现位置后再刷。")
+                }
+                rawPrepared.append((pack: raw.name, unit: unit))
+            }
         }
 
         // Copy and fsync hidden staging folders before opening the DB transaction.
@@ -311,7 +352,30 @@ enum KernelDirectWriter {
             )
             pending.append(staged)
         }
-        log("[内核写入] 隐藏暂存完成：\(pending.count) 个目录，尚未发布最终 UUID 目录")
+
+        // 原样写条目：parent 就是对齐算好的落点，不经过 provider 构造函数；
+        // 目录名与标识都保留包自带的。
+        var rawKeys: Set<String> = []
+        for item in rawPrepared {
+            guard !manager.fileExists(atPath: item.unit.path) else {
+                log("[内核写入] 原样写：\(item.unit.key) 已经在商店里，跳过（防重复刷）")
+                continue
+            }
+            do {
+                let staged = try stageDescriptor(
+                    folder: item.unit.source, parent: item.unit.parent,
+                    name: item.unit.name, pack: item.pack,
+                    extensionID: item.unit.extensionID,
+                    numericID: item.unit.numericID)
+                pending.append(staged)
+                rawKeys.insert(staged.key)
+            } catch {
+                throw DriftError("原样写暂存失败（\(item.unit.key)）："
+                    + error.localizedDescription)
+            }
+        }
+        log("[内核写入] 隐藏暂存完成：\(pending.count) 个目录，尚未发布最终 UUID 目录"
+            + (rawKeys.isEmpty ? "" : "（其中原样写 \(rawKeys.count) 个）"))
 
         var placed: [Placed] = []
         var completed = 0
@@ -325,7 +389,8 @@ enum KernelDirectWriter {
                     parent: item.parent,
                     key: item.key,
                     pack: item.pack,
-                    numericID: item.numericID
+                    numericID: item.numericID,
+                    note: rawKeys.contains(item.key) ? "原样写" : nil
                 ))
                 completed += 1
                 progress(Double(completed) / Double(max(1, pending.count)) * 100)
@@ -359,6 +424,7 @@ enum KernelDirectWriter {
                 throw DriftError("系统导入路径发布后目录核验未通过：" + missing.sorted().joined(separator: "、"))
             }
             log("[系统导入] 目录核验通过 \(present.count)/\(expected.count)；未写数据库行，等待 PosterBoard 自行扫描")
+            PosterBoardRawWrite.logRecheck(rawKeys: rawKeys, confirmed: present, log: log)
             let providers = Set(placed.map(\.extensionID))
             let verification = PosterStoreVerification(
                 structureVersion: generation,
@@ -377,12 +443,53 @@ enum KernelDirectWriter {
 
         // A kernel registration only adds the wallpaper to the picker. It must
         // never change the user's currently selected wallpaper.
-        let registrationItems = pending.map {
+        // 原样写条目没有可登记的身份，不进数据库事务；文件照常发布。
+        let registrationItems = pending.filter { !rawKeys.contains($0.key) }.map {
             PosterBoardConfigItem(
                 uuid: $0.folderName,
                 extensionID: $0.extensionID,
                 setSelected: false
             )
+        }
+
+        if registrationItems.isEmpty && !pending.isEmpty {
+            // 整轮都是原样写：只发布文件，不碰数据库（施工单二.4：复查口径
+            // 数不到就如实写明，不误报成写入失败，也不假报在册）。
+            do {
+                try publishPending()
+            } catch {
+                log("[内核写入] 原样写发布失败：\(error.localizedDescription)")
+                rollBackPublished()
+                throw error
+            }
+            let expected = Set(pending.map(\.key))
+            var present: Set<String> = []
+            for item in pending {
+                if let stats = try? treeStats(item.destination), stats.files > 0 {
+                    present.insert(item.key)
+                }
+            }
+            let missing = expected.subtracting(present)
+            guard missing.isEmpty else {
+                rollBackPublished()
+                throw DriftError("原样写发布后目录核验未通过："
+                    + missing.sorted().joined(separator: "、"))
+            }
+            log("[内核写入] 原样写发布核验通过 \(present.count)/\(expected.count)：文件都在盘上")
+            PosterBoardRawWrite.logRecheck(rawKeys: rawKeys, confirmed: present, log: log)
+            let providers = Set(placed.map(\.extensionID))
+            let verification = PosterStoreVerification(
+                structureVersion: generation,
+                structureVersionSource: "内核直刷·原样写：只发布文件，未写 SQLite 登记，交给系统自行收录",
+                providersSeen: providers,
+                expected: expected,
+                confirmed: present,
+                enumeratedAfter: true)
+            progress(100)
+            return Outcome(verification: verification,
+                           installedCount: placed.count,
+                           placed: placed,
+                           systemImportOnly: true)
         }
 
         let registration: PosterBoardStore.InPlaceRegistration
@@ -443,7 +550,9 @@ enum KernelDirectWriter {
         }
 
         let expected = Set(pending.map(\.key))
-        let missingRegistration = expected.subtracting(registered)
+        // 原样写没有数据库行，登记复查只针对正常描述符；原样写按盘上目录算。
+        let expectedRegistered = Set(registrationItems.map(\.key))
+        let missingRegistration = expectedRegistered.subtracting(registered)
         let missingDirectories = expected.subtracting(directoriesPresent)
 
         for key in missingRegistration.sorted() {
@@ -467,6 +576,7 @@ enum KernelDirectWriter {
         }
 
         log("[④ 文件与登记均持续存在] 若系统壁纸列表仍不显示，再检查 descriptor/WallpaperKit 内容兼容。")
+        PosterBoardRawWrite.logRecheck(rawKeys: rawKeys, confirmed: registered, log: log)
 
         let providers = Set(placed.map(\.extensionID))
         let verification = PosterStoreVerification(

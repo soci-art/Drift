@@ -890,7 +890,7 @@ final class DriftSession: ObservableObject {
                     PosterBoardLocalReceipts.KernelWrite(
                         pack: $0.pack, extensionID: $0.extensionID,
                         folderName: $0.folderName, numericID: $0.numericID,
-                        parent: $0.parent)
+                        parent: $0.parent, note: $0.note)
                 },
                 confirmed: verification.confirmed)
             // Match Drift's existing WorseQuery activation: bring PosterBoard
@@ -936,7 +936,7 @@ final class DriftSession: ObservableObject {
                         PosterBoardLocalReceipts.KernelWrite(
                             pack: $0.pack, extensionID: $0.extensionID,
                             folderName: $0.folderName, numericID: $0.numericID,
-                            parent: $0.parent)
+                            parent: $0.parent, note: $0.note)
                     },
                     // Record every published folder, not only the ones the
                     // delayed recheck could still see: a folder whose row the
