@@ -261,7 +261,7 @@ final class DecodedVideoLibrary: ObservableObject {
                         decodedAt: Date())
         let data = try JSONEncoder().encode(meta)
         try data.write(to: directory.appendingPathComponent("meta.json"), options: .atomic)
-        if let preview, let jpeg = preview.jpegData(compressionQuality: 0.8) {
+        if let preview, let jpeg = preview.jpegData(compressionQuality: 0.7) {
             try? jpeg.write(to: directory.appendingPathComponent("preview.jpg"), options: .atomic)
         }
         reload()

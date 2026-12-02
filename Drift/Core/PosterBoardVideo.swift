@@ -184,13 +184,16 @@ enum PosterBoardVideo {
     /// for video frames on 2026-11-30: at 1.0 a one-second 60 fps
     /// decode weighed ≈160 MB and the lock screen spun, while 0.9
     /// cuts a frame's bytes by more than half with no visible
-    /// difference on the Lock Screen.
-    static let jpegQuality: CGFloat = 0.9
+    /// difference on the Lock Screen. Grace unified every JPEG
+    /// quality in the app at 0.7 on 2026-12-03 — the level
+    /// Pocket-Poster and Placard both ship — superseding 0.9 here.
+    static let jpegQuality: CGFloat = 0.7
 
     /// State-sync frames are transition samples, not playback frames. A
     /// lighter JPEG keeps the full-screen layer stack from turning into an
-    /// unnecessarily huge pack.
-    static let stateJPEGQuality: CGFloat = 0.8
+    /// unnecessarily huge pack. Briefly 0.8; Grace unified every quality
+    /// at 0.7 on 2026-12-03, so this now matches `jpegQuality`.
+    static let stateJPEGQuality: CGFloat = 0.7
 
     /// Both halves of `create_*_files`, into `outputDirectory`.
     ///

@@ -340,7 +340,7 @@ enum PosterBoardPreview {
     /// Downscale to a list-friendly portrait thumbnail and encode as JPEG.
     private static func thumbnailJPEG(_ image: UIImage) -> Data? {
         let maxWidth: CGFloat = 360
-        guard image.size.width > maxWidth else { return image.jpegData(compressionQuality: 0.8) }
+        guard image.size.width > maxWidth else { return image.jpegData(compressionQuality: 0.7) }
         let scale = maxWidth / image.size.width
         let size = CGSize(width: maxWidth, height: image.size.height * scale)
         let format = UIGraphicsImageRendererFormat()
@@ -348,6 +348,6 @@ enum PosterBoardPreview {
         let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
-        return rendered.jpegData(compressionQuality: 0.8)
+        return rendered.jpegData(compressionQuality: 0.7)
     }
 }
