@@ -65,6 +65,10 @@ struct DriftVideoView: View {
     /// 「跟随状态过渡同步」 implies a caml product, i.e. the loop shape:
     /// turning it on also turns the loop on and clears 倒放, because a
     /// reversed stack would start the unlock from the wrong end.
+    private var stateFrameLimit: Int {
+        PosterBoardVideo.stateFrameLimitForCurrentScreen()
+    }
+
     private var stateSyncBinding: Binding<Bool> {
         Binding(get: { selection.stateSync },
                 set: { newValue in
@@ -366,7 +370,7 @@ struct DriftVideoView: View {
             if UIDevice.current.userInterfaceIdiom != .pad {
                 VStack(alignment: .leading, spacing: 3) {
                     Toggle("随解锁滑动播放", isOn: stateSyncBinding)
-                    Text("锁屏显示第一帧，解锁过程中逐帧推进，最多 120 帧。")
+                    Text("锁屏显示第一帧，解锁过程中逐帧推进，最多 \(stateFrameLimit) 帧。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if selection.stateSync {
@@ -434,7 +438,7 @@ struct DriftVideoView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             NativeNote(selection.stateSync
-                       ? "随解锁滑动最多 120 帧，按时间点取样；帧仍按画布像素存。"
+                       ? "随解锁滑动最多 \(stateFrameLimit) 帧，按时间点取样；帧仍按画布像素存。"
                        : "循环模式最多 400 帧、按原分辨率逐帧存，太长的视频会被拦下并说明。")
         }
         .frame(maxWidth: .infinity, alignment: .leading)

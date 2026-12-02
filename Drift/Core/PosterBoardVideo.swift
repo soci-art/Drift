@@ -168,13 +168,15 @@ enum PosterBoardVideo {
     /// JPEG the device decodes per animation step.
     static let frameLimit = 400
 
-    /// The cap for the state-sync mode. The frames there are not played
-    /// back at the video's rate: the system steps through the stack over
-    /// the unlock transition, so more frames buy smoothness only down to
-    /// the transition's own length. 120 full-screen JPEGs is the field-proven
-    /// build3 count; the decode samples the video at 120 time points instead
-    /// of decoding every frame and refusing long picks.
-    static let stateFrameLimit = 120
+    /// The cap for the state-sync mode, matched to the display: a 120 Hz
+    /// screen (ProMotion) gets 120 time points, everything else 60. The
+    /// frames are not played at the video's rate; the system steps through
+    /// the stack over the unlock transition, so the display's own refresh
+    /// rate is the useful ceiling. Read on the main actor and passed down.
+    static func stateFrameLimitForCurrentScreen() -> Int {
+        let screen = activeScreen() ?? UIScreen.main
+        return screen.maximumFramesPerSecond >= 120 ? 120 : 60
+    }
 
     /// The JPEG quality frames are stored at. The reference relies
     /// on OpenCV's `imwrite` default of 95; Grace ruled original
@@ -186,7 +188,7 @@ enum PosterBoardVideo {
     static let jpegQuality: CGFloat = 0.9
 
     /// State-sync frames are transition samples, not playback frames. A
-    /// lighter JPEG keeps 120 full-screen layers from turning into an
+    /// lighter JPEG keeps the full-screen layer stack from turning into an
     /// unnecessarily huge pack.
     static let stateJPEGQuality: CGFloat = 0.8
 
@@ -268,9 +270,11 @@ enum PosterBoardVideo {
         // and a decode that starts after a rotation must not re-read a
         // different screen halfway through.
         let metrics = await MainActor.run { Self.screenMetrics(log: log) }
+        let stateLimit = await MainActor.run { Self.stateFrameLimitForCurrentScreen() }
         try await Task.detached(priority: .utility) {
             if plan.stateSync {
                 try await generateStateLoop(plan: plan, metrics: metrics,
+                                            stateLimit: stateLimit,
                                             outputDirectory: outputDirectory, log: log)
             } else if plan.loop {
                 try await generateLoop(plan: plan, metrics: metrics,
@@ -675,6 +679,7 @@ enum PosterBoardVideo {
     /// ported: Grace, 2026-12-02).
     private static func generateStateLoop(plan: PosterBoardVideoPlan,
                                           metrics capturedMetrics: PosterBoardScreenMetrics,
+                                          stateLimit: Int,
                                           outputDirectory: URL,
                                           log: @escaping @Sendable (String) -> Void) async throws {
         let metrics = capturedMetrics
@@ -711,6 +716,7 @@ enum PosterBoardVideo {
                                  caDirectory: ca,
                                  metrics: metrics,
                                  orientation: plan.orientation,
+                                 stateLimit: stateLimit,
                                  frames: plan.stateFrames,
                                  log: log)
     }
@@ -721,6 +727,7 @@ enum PosterBoardVideo {
                                        caDirectory: URL,
                                        metrics: PosterBoardScreenMetrics,
                                        orientation: VideoOrientation,
+                                       stateLimit: Int,
                                        frames: PosterBoardStateFrames,
                                        log: @escaping @Sendable (String) -> Void) async throws {
         let asset = AVURLAsset(url: video)
@@ -749,7 +756,7 @@ enum PosterBoardVideo {
         }
         let fps = try await framesPerSecond(of: track)
         let estimate = max(1, Int((seconds * fps).rounded()))
-        let count = min(stateFrameLimit, max(2, estimate))
+        let count = min(stateLimit, max(2, estimate))
         log("  → state sync: ~\(estimate) frame(s) at \(String(format: "%.2f", fps)) fps, "
             + "sampling \(count) time point(s)")
 
