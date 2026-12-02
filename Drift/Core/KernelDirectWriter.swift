@@ -321,9 +321,12 @@ enum KernelDirectWriter {
                 container: canonicalContainer, generation: generation,
                 log: { log("[内核写入] " + $0) })
             for unit in plan.units {
-                guard PosterBoard.managedProviders.contains(unit.extensionID) else {
-                    throw DriftError("原样写的扩展归属不是受支持的 provider：\(unit.extensionID)"
-                        + "（「\(raw.name)」）。请到壁纸包页调整它的出现位置后再刷。")
+                // 施工补单 1（Grace 2026-12-02）：兜底路拆掉 provider 名单门——
+                // 名单外的扩展也照原样写，与原始工具（3105/3106）以及本机/隧道
+                // 两条兜底路的现行行为一致。正常路（枚举有结果）的拒绝保持不变。
+                if !PosterBoard.managedProviders.contains(unit.extensionID) {
+                    log("[内核写入] 原样写兜底：扩展 \(unit.extensionID) 不在内核受支持名单内，"
+                        + "按 Grace 定的口径照常原样写")
                 }
                 rawPrepared.append((pack: raw.name, unit: unit))
             }
