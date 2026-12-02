@@ -452,6 +452,8 @@ enum PosterBoardLocal {
         let extensionID: String
         let numericID: Int
         let pack: String
+        /// 原样写兜底落下的条目带这一行说明；普通写入是 nil。
+        var note: String? = nil
         var path: String { parent + "/" + folderName }
         var key: String { "\(extensionID)/\(folderName)" }
     }
@@ -539,8 +541,43 @@ enum PosterBoardLocal {
                 try source.extract(stage)
                 let descriptors = PosterBoardAirlift.findDescriptors(
                     in: stage, defaultExtension: source.defaultExtension, log: log)
-                guard !descriptors.isEmpty else {
-                    throw DriftError("在 \(source.name) 中没有找到壁纸描述文件。")
+                if descriptors.isEmpty {
+                    // 原样写兜底（施工单 2026-12-02）：五种找法全落空时不再
+                    // 报错，整棵载荷树按它自带的结构放进商店当前代，系统
+                    // 自己收录。写入纪律与上面完全相同（暂存→核对→fsync→
+                    // 原子改名），标识保留包自带、不随机化。
+                    let rawGeneration = chooseGeneration(
+                        generations, required: [source.defaultExtension], root: root)
+                    storeVersion = rawGeneration
+                    let plan = try PosterBoardRawWrite.plan(
+                        root: stage, packName: source.name,
+                        defaultExtension: source.defaultExtension,
+                        container: container, generation: rawGeneration, log: log)
+                    for (position, unit) in plan.units.enumerated() {
+                        guard !FileManager.default.fileExists(atPath: unit.path) else {
+                            log("  原样写：\(unit.key) 已经在商店里，跳过（防重复刷）")
+                            continue
+                        }
+                        do {
+                            try install(folder: unit.source, parent: unit.parent,
+                                        name: unit.name, log: log)
+                            let entry = Placed(parent: unit.parent, folderName: unit.name,
+                                               extensionID: unit.extensionID,
+                                               numericID: unit.numericID,
+                                               pack: source.name, note: "原样写")
+                            placed.append(entry)
+                            PosterBoardLocalReceipts.remember(entry)
+                            done += 1
+                            log("  原样写 ✅ \(position + 1)/\(plan.units.count) → \(unit.key)")
+                            progress(overall(done))
+                        } catch {
+                            cachedContainer = ""
+                            done += 1
+                            progress(overall(done))
+                            log("  ❌ 原样写 \(unit.key): \(error.localizedDescription)")
+                        }
+                    }
+                    continue
                 }
                 log("  \(descriptors.count) descriptor(s)")
 
