@@ -653,6 +653,7 @@ struct PackListView: View {
         importProgress.begin(total: urls.count, name: urls[0].lastPathComponent)
         Task {
             var problemPacks: [String] = []
+            var warningLines: [String] = []
             var doneWeight = 0.0
             for (offset, url) in urls.enumerated() {
                 let weight = totalBytes > 0 ? Double(sizes[offset]) : 1
@@ -677,6 +678,9 @@ struct PackListView: View {
                            !PackRepair.blockingIssues(of: pack).isEmpty {
                             problemPacks.append(pack.name)
                         }
+                        warningLines.append(contentsOf: pack.importWarnings.map {
+                            "「\(pack.name)」" + $0
+                        })
                     }
                 } catch {
                     session.errorText = error.localizedDescription
@@ -690,6 +694,18 @@ struct PackListView: View {
                 session.noticeTitle = "有壁纸包需要修一下"
                 session.noticeText = problemPacks.map { "「\($0)」" }.joined(separator: "、")
                     + "的结构有点问题，导入时自动修了一次没修好，现在刷可能会找不到壁纸。"
+            }
+            // Grace, 2026-12-02: size and structure mismatches import
+            // with warnings now — shown once here, appended to the
+            // repair notice when both fire.
+            if !warningLines.isEmpty {
+                let warningText = warningLines.joined(separator: "\n")
+                if problemPacks.isEmpty {
+                    session.noticeTitle = "导入提醒"
+                    session.noticeText = warningText
+                } else {
+                    session.noticeText = (session.noticeText ?? "") + "\n" + warningText
+                }
             }
         }
     }
