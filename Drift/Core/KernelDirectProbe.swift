@@ -154,9 +154,11 @@ enum KernelDirectProbe {
             let elapsed = Date().timeIntervalSince(started)
             if code == codeTimedOut {
                 chainLock.lock(); chainFailedInThisProcess = true; chainLock.unlock()
-                log(String(format: "[内核探针] 2/5 失败：超过 %.0f 秒没有返回，按失败处理", elapsed))
+                log(String(format: "[内核探针] 2/5 失败：%.0f 秒没有返回（上限 %.0f 秒），按失败处理",
+                           elapsed, chainTimeout))
                 return Report(passed: false,
-                              failure: String(format: "内核链超过 %d 秒没有返回，按失败处理。", Int(chainTimeout)))
+                              failure: String(format: "内核链 %.0f 秒没有返回（上限 %.0f 秒），按失败处理。",
+                                              elapsed, chainTimeout))
             }
             guard code == 0 else {
                 chainLock.lock(); chainFailedInThisProcess = true; chainLock.unlock()

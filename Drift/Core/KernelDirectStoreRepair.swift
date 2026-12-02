@@ -165,12 +165,15 @@ enum KernelDirectStoreRepair {
     ///
     /// 读不到任何一个 provider 目录时返回空集合；调用方**必须**因此拒绝执行，
     /// 否则「所有行都是失效登记」，会一次把商店登记清空。
-    static func liveUUIDs(store: String, generation: Int) -> Set<String> {
+    static func liveUUIDs(store: String,
+                          generation: Int,
+                          onlyProviders: Set<String>? = nil) -> Set<String> {
         let root = store + "/\(generation)/Extensions"
         let manager = FileManager.default
         var live = Set<String>()
         let providers = (try? manager.contentsOfDirectory(atPath: root)) ?? []
         for provider in providers {
+            if let onlyProviders, !onlyProviders.contains(provider) { continue }
             for channel in ["configurations", "descriptors"] {
                 let dir = root + "/" + provider + "/" + channel
                 let names = (try? manager.contentsOfDirectory(atPath: dir)) ?? []
