@@ -189,15 +189,21 @@ enum KernelDirectStoreInspection {
                           generation: Int,
                           log: @escaping @Sendable (String) -> Void) -> Reconcile? {
         guard let rows = registeredUUIDs(store: store, generation: generation) else { return nil }
-        let live = KernelDirectStoreRepair.liveUUIDs(store: store, generation: generation)
+        // 「行」对任何 provider 都算存在；「未登记」只统计 Drift 管的 provider——
+        // 系统自己的 Clock / WatchFaces 目录不在 `poster` 表里，把它们算进来
+        // 会得到「未登记 89」这种噪音（2026-12-02 的 iPhone17,1 日志）。
+        let allLive = KernelDirectStoreRepair.liveUUIDs(store: store, generation: generation)
+        let managedLive = KernelDirectStoreRepair.liveUUIDs(store: store,
+                                                           generation: generation,
+                                                           onlyProviders: PosterBoard.managedProviders)
         let rowSet = Set(rows.map { $0.lowercased() })
-        let rowsWithoutFiles = rowSet.subtracting(live).count
-        let filesWithoutRows = live.subtracting(rowSet).count
+        let rowsWithoutFiles = rowSet.subtracting(allLive).count
+        let filesWithoutRows = managedLive.subtracting(rowSet).count
         let result = Reconcile(rows: rowSet.count,
-                               files: live.count,
+                               files: managedLive.count,
                                rowsWithoutFiles: rowsWithoutFiles,
                                filesWithoutRows: filesWithoutRows)
-        log("[商店对账] 登记 \(result.rows) · 目录 \(result.files) · "
+        log("[商店对账] 登记 \(result.rows) · 目录 \(result.files)（managed；全部 \(allLive.count)） · "
             + "失效登记 \(result.rowsWithoutFiles) · 未登记 \(result.filesWithoutRows)")
         if result.rowsWithoutFiles > 0 {
             log("[商店对账] 有 \(result.rowsWithoutFiles) 条记录找不到目录，"
