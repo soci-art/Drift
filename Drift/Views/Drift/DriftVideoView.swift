@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import AVFoundation
 import Photos
 import PhotosUI
+import UIKit
 
 /// The video-wallpaper page: one video (+ its freeze frame, picked from
 /// the video itself), the playback options with a plain explanation of
@@ -58,6 +59,22 @@ struct DriftVideoView: View {
                 set: { newValue in
                     if newValue { confirmingDepthEffect = true }
                     else { selection.depthEffect = false }
+                })
+    }
+
+    /// 「跟随状态过渡同步」 implies a caml product, i.e. the loop shape:
+    /// turning it on also turns the loop on and clears 倒放, because a
+    /// reversed stack would start the unlock from the wrong end.
+    private var stateSyncBinding: Binding<Bool> {
+        Binding(get: { selection.stateSync },
+                set: { newValue in
+                    selection.stateSync = newValue
+                    if newValue {
+                        selection.loop = true
+                        selection.reverse = false
+                        selection.depthEffect = false
+                        selection.motionEffect = false
+                    }
                 })
     }
 
@@ -339,10 +356,44 @@ struct DriftVideoView: View {
                 Text("开着：把视频逐帧存成会自己一直循环播放的壁纸，最多 400 帧。关掉：做成实况照片式壁纸，静止时显示定格帧、按住才动，要先选一张定格帧。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .disabled(selection.stateSync)
             VStack(alignment: .leading, spacing: 3) {
                 Toggle("倒放", isOn: $selection.reverse)
                 Text("开着：帧的顺序倒过来播放，从最后一帧播回第一帧。")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(selection.stateSync)
+            if UIDevice.current.userInterfaceIdiom != .pad {
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle("随解锁滑动播放", isOn: stateSyncBinding)
+                    Text("锁屏显示第一帧，解锁过程中逐帧推进，最多 60 帧。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if selection.stateSync {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("锁屏时显示", selection: $selection.stateFrames.locked) {
+                            ForEach(PosterBoardStateFrame.allCases) { frame in
+                                Text(frame.title).tag(frame)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Picker("解锁后显示", selection: $selection.stateFrames.unlock) {
+                            ForEach(PosterBoardStateFrame.allCases) { frame in
+                                Text(frame.title).tag(frame)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Picker("休眠时显示", selection: $selection.stateFrames.sleep) {
+                            ForEach(PosterBoardStateFrame.allCases) { frame in
+                                Text(frame.title).tag(frame)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text("每个状态选起始帧或结束帧。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .transition(.opacity)
+                }
             }
             VStack(alignment: .leading, spacing: 3) {
                 Toggle("前景层", isOn: $selection.foreground)
@@ -351,18 +402,22 @@ struct DriftVideoView: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Toggle("景深效果", isOn: depthEffectBinding)
+
                 Text("关着：画面照原样贴在锁屏上，和预览一致。开着：锁屏的时间能被画面里的主体挡住一部分，系统也会自己挪动、缩放画面，锁屏的样子可能和预览不完全一样。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .disabled(selection.stateSync)
             .driftActionSheet(isPresented: $confirmingDepthEffect,
                               title: "打开景深效果",
                               message: "打开后，锁屏的时间可能会被画面里的主体挡住一部分，系统也会自己挪动、缩放画面，锁屏的样子可能和预览不完全一样。",
                               actions: [DriftSheetAction("打开") { selection.depthEffect = true }])
             VStack(alignment: .leading, spacing: 3) {
                 Toggle("动态效果", isOn: motionEffectBinding)
+
                 Text("关着：画面不动，和预览一致。开着：晃动手机时画面会跟着轻轻移位；为了移位不露边，系统会先把画面放大一点，锁屏的样子可能和预览不完全一样。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .disabled(selection.stateSync)
             .driftActionSheet(isPresented: $confirmingMotionEffect,
                               title: "打开动态效果",
                               message: "打开后，晃动手机时锁屏画面会跟着轻轻移位；为了移位时不露边，系统会先把画面放大一点，锁屏的样子可能和预览不完全一样。",
@@ -374,10 +429,13 @@ struct DriftVideoView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .disabled(selection.stateSync)
                 Text("线性：帧与帧之间平滑衔接，动作连贯。独立：每帧停住再跳到下一帧，是一格一格的效果。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            NativeNote("循环模式最多 400 帧、按原分辨率逐帧存，太长的视频会被拦下并说明。")
+            NativeNote(selection.stateSync
+                       ? "随解锁滑动最多 60 帧，按时间点取样；帧仍按画布像素存。"
+                       : "循环模式最多 400 帧、按原分辨率逐帧存，太长的视频会被拦下并说明。")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .driftCard()

@@ -33,6 +33,10 @@ struct DecodedVideoItem: Identifiable, Equatable {
     /// what it carries.
     let depthEffect: Bool
     let motionEffect: Bool
+    /// The 「跟随状态过渡同步」 options the decode was made with
+    /// (Grace, 2026-12-02); `stateFrames` is nil when the switch was off.
+    let stateSync: Bool
+    let stateFrames: PosterBoardStateFrames?
     /// Decoded frame count for a loop; nil for the live-photo shape.
     let frameCount: Int?
     /// Frame size in pixels (0 when it could not be read back).
@@ -61,7 +65,10 @@ struct DecodedVideoItem: Identifiable, Equatable {
         } else {
             parts.append("非循环（实况照片式）")
         }
-        if reverse { parts.append("倒放") }
+        if stateSync {
+            parts.append("状态同步")
+            if let stateFrames { parts.append(stateFrames.summary) }
+        } else if reverse { parts.append("倒放") }
         if foreground { parts.append("前景层") }
         parts.append(orientation.title)
         if depthEffect { parts.append("景深效果") }
@@ -88,6 +95,8 @@ struct DecodedVideoItem: Identifiable, Equatable {
         selection.depthEffect = depthEffect
         selection.motionEffect = motionEffect
         selection.videoOrientation = orientation
+        selection.stateSync = stateSync
+        selection.stateFrames = stateFrames ?? PosterBoardStateFrames()
         return selection
     }
 }
@@ -125,6 +134,10 @@ final class DecodedVideoLibrary: ObservableObject {
         /// switches existed read as both off.
         var depthEffect: Bool?
         var motionEffect: Bool?
+        /// Optional on purpose: metas written before state sync existed
+        /// read as off.
+        var stateSync: Bool?
+        var stateFrames: PosterBoardStateFrames?
         var frameCount: Int?
         var width: Int
         var height: Int
@@ -161,6 +174,8 @@ final class DecodedVideoLibrary: ObservableObject {
                 orientation: VideoOrientation(rawValue: meta.orientation ?? "") ?? .portrait,
                 depthEffect: meta.depthEffect ?? false,
                 motionEffect: meta.motionEffect ?? false,
+                stateSync: meta.stateSync ?? false,
+                stateFrames: meta.stateSync == true ? (meta.stateFrames ?? PosterBoardStateFrames()) : nil,
                 frameCount: meta.frameCount,
                 width: meta.width,
                 height: meta.height,
@@ -227,6 +242,8 @@ final class DecodedVideoLibrary: ObservableObject {
                         orientation: selection.videoOrientation.rawValue,
                         depthEffect: selection.depthEffect,
                         motionEffect: selection.motionEffect,
+                        stateSync: selection.stateSync,
+                        stateFrames: selection.stateSync ? selection.stateFrames : nil,
                         frameCount: frameCount,
                         width: width,
                         height: height,
