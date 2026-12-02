@@ -379,54 +379,52 @@ struct DriftVideoView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .disabled(selection.stateSync)
-            if UIDevice.current.userInterfaceIdiom != .pad {
-                VStack(alignment: .leading, spacing: 3) {
-                    Toggle("随解锁滑动播放", isOn: stateSyncBinding)
-                    Text("锁屏显示起始画面，解锁过程中逐帧推进，最多 \(stateFrameLimit) 帧。")
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle("随解锁滑动播放", isOn: stateSyncBinding)
+                Text("锁屏显示起始画面，解锁过程中逐帧推进，最多 \(stateFrameLimit) 帧。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if selection.stateSync {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Segmented pickers do not show their titles in this
+                    // layout, so each one gets its own visible label —
+                    // otherwise the three rows look identical and nobody
+                    // can tell which state they are setting (Grace,
+                    // 2026-12-03).
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("锁屏时显示")
+                        Picker("锁屏时显示", selection: $selection.stateFrames.locked) {
+                            ForEach(PosterBoardStateFrame.allCases) { frame in
+                                Text(frame.title).tag(frame)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("解锁后显示")
+                        Picker("解锁后显示", selection: $selection.stateFrames.unlock) {
+                            ForEach(PosterBoardStateFrame.allCases) { frame in
+                                Text(frame.title).tag(frame)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("休眠时显示")
+                        Picker("休眠时显示", selection: $selection.stateFrames.sleep) {
+                            ForEach(PosterBoardStateFrame.allCases) { frame in
+                                Text(frame.title).tag(frame)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    Text("每个状态选起始画面或结束画面。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if selection.stateSync {
-                    VStack(alignment: .leading, spacing: 10) {
-                        // Segmented pickers do not show their titles in this
-                        // layout, so each one gets its own visible label —
-                        // otherwise the three rows look identical and nobody
-                        // can tell which state they are setting (Grace,
-                        // 2026-12-03).
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("锁屏时显示")
-                            Picker("锁屏时显示", selection: $selection.stateFrames.locked) {
-                                ForEach(PosterBoardStateFrame.allCases) { frame in
-                                    Text(frame.title).tag(frame)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("解锁后显示")
-                            Picker("解锁后显示", selection: $selection.stateFrames.unlock) {
-                                ForEach(PosterBoardStateFrame.allCases) { frame in
-                                    Text(frame.title).tag(frame)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("休眠时显示")
-                            Picker("休眠时显示", selection: $selection.stateFrames.sleep) {
-                                ForEach(PosterBoardStateFrame.allCases) { frame in
-                                    Text(frame.title).tag(frame)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                        }
-                        Text("每个状态选起始画面或结束画面。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .transition(.opacity)
-                }
+                .transition(.opacity)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Toggle("前景层", isOn: $selection.foreground)
