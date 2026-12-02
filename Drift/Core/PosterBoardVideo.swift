@@ -77,6 +77,31 @@ enum VideoOrientation: String, Codable, CaseIterable, Identifiable {
     var title: String { self == .portrait ? "竖屏" : "横屏" }
 }
 
+/// Which end of the video a state shows, for the 「跟随状态过渡同步」 mode:
+/// the frames are laid out as a stack and each state's `zPosition`
+/// override decides which frame is on top, so the transition from
+/// Locked to Unlock steps through them the way CAPlayground's
+/// `Sync with state transition` does (Grace, 2026-12-02).
+enum PosterBoardStateFrame: String, Codable, CaseIterable, Identifiable {
+    case beginning
+    case end
+
+    var id: String { rawValue }
+    var title: String { self == .beginning ? "起始画面" : "结束画面" }
+}
+
+/// The three states' frame choices. The defaults are the reference's:
+/// Locked shows the first frame, Unlock the last, Sleep back to the first.
+struct PosterBoardStateFrames: Codable, Equatable {
+    var locked = PosterBoardStateFrame.beginning
+    var unlock = PosterBoardStateFrame.end
+    var sleep = PosterBoardStateFrame.beginning
+
+    var summary: String {
+        "锁屏 \(locked.title) · 解锁 \(unlock.title) · 休眠 \(sleep.title)"
+    }
+}
+
 /// A video wallpaper, as the page has assembled it.
 struct PosterBoardVideoPlan {
     /// The picked video, copied into the app's container.
@@ -101,6 +126,14 @@ struct PosterBoardVideoPlan {
     /// The canvas the user picked on the video page. iPads only; iPhones
     /// keep their screen canvas.
     var orientation: VideoOrientation = .portrait
+
+    /// The video page's 「跟随状态过渡同步」 switch (Grace, 2026-12-02).
+    /// When on, the product is no longer one looping keyframe animation:
+    /// every frame becomes its own layer and the three LKStates carry
+    /// `zPosition` overrides, so the unlock swipe steps through the
+    /// frames. Requires `loop` — the live-photo shape has no caml.
+    var stateSync = false
+    var stateFrames = PosterBoardStateFrames()
 
     var name: String { video.lastPathComponent }
 }
@@ -135,6 +168,16 @@ enum PosterBoardVideo {
     /// JPEG the device decodes per animation step.
     static let frameLimit = 400
 
+    /// The cap for the state-sync mode, matched to the display: a 120 Hz
+    /// screen (ProMotion) gets 120 time points, everything else 60. The
+    /// frames are not played at the video's rate; the system steps through
+    /// the stack over the unlock transition, so the display's own refresh
+    /// rate is the useful ceiling. Read on the main actor and passed down.
+    static func stateFrameLimitForCurrentScreen() -> Int {
+        let screen = activeScreen() ?? UIScreen.main
+        return screen.maximumFramesPerSecond >= 120 ? 120 : 60
+    }
+
     /// The JPEG quality frames are stored at. The reference relies
     /// on OpenCV's `imwrite` default of 95; Grace ruled original
     /// quality with no reduction (2026-11-23), then superseded that
@@ -145,6 +188,12 @@ enum PosterBoardVideo {
     /// quality in the app at 0.7 on 2026-12-03 — the level
     /// Pocket-Poster and Placard both ship — superseding 0.9 here.
     static let jpegQuality: CGFloat = 0.7
+
+    /// State-sync frames are transition samples, not playback frames. A
+    /// lighter JPEG keeps the full-screen layer stack from turning into an
+    /// unnecessarily huge pack. Briefly 0.8; Grace unified every quality
+    /// at 0.7 on 2026-12-03, so this now matches `jpegQuality`.
+    static let stateJPEGQuality: CGFloat = 0.7
 
     /// Both halves of `create_*_files`, into `outputDirectory`.
     ///
@@ -218,16 +267,24 @@ enum PosterBoardVideo {
 
     static func generate(plan: PosterBoardVideoPlan,
                          outputDirectory: URL,
-                         log: @escaping @Sendable (String) -> Void) async throws {
+                         log: @escaping @Sendable (String) -> Void,
+                         progress: (@Sendable (Double) -> Void)? = nil) async throws {
         // Capture the screen before leaving the main actor. The descriptor
         // skeleton and the caml document are built from the same metrics,
         // and a decode that starts after a rotation must not re-read a
         // different screen halfway through.
         let metrics = await MainActor.run { Self.screenMetrics(log: log) }
+        let stateLimit = await MainActor.run { Self.stateFrameLimitForCurrentScreen() }
         try await Task.detached(priority: .utility) {
-            if plan.loop {
+            if plan.stateSync {
+                try await generateStateLoop(plan: plan, metrics: metrics,
+                                            stateLimit: stateLimit,
+                                            outputDirectory: outputDirectory, log: log,
+                                            progress: progress)
+            } else if plan.loop {
                 try await generateLoop(plan: plan, metrics: metrics,
-                                       outputDirectory: outputDirectory, log: log)
+                                       outputDirectory: outputDirectory, log: log,
+                                       progress: progress)
             } else {
                 try await generateLivePhoto(plan: plan, outputDirectory: outputDirectory, log: log)
             }
@@ -571,7 +628,8 @@ enum PosterBoardVideo {
     private static func generateLoop(plan: PosterBoardVideoPlan,
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
-                                     log: @escaping @Sendable (String) -> Void) async throws {
+                                     log: @escaping @Sendable (String) -> Void,
+                                     progress: (@Sendable (Double) -> Void)? = nil) async throws {
         // The document follows the screen's current orientation, and the
         // framing is moved onto that same ruler. A box measured before a
         // rotation swaps its offsets with the document's width/height; a box
@@ -615,7 +673,287 @@ enum PosterBoardVideo {
                             orientation: plan.orientation,
                             calculationMode: plan.calculationMode.rawValue,
                             reverse: plan.reverse,
-                            log: log)
+                            log: log,
+                            progress: progress)
+    }
+
+    // MARK: - CoreAnimation state sync
+
+    /// 「跟随状态过渡同步」: the same descriptor skeleton as the loop, but the
+    /// video becomes a stack of frame layers whose `zPosition` the three
+    /// LKStates override — Locked/Sleep put the chosen first-or-last frame
+    /// on top, Unlock the other end, and the system's unlock transition
+    /// walks the stack in between (CAPlayground's `Sync with state transition`,
+    /// ported: Grace, 2026-12-02).
+    private static func generateStateLoop(plan: PosterBoardVideoPlan,
+                                          metrics capturedMetrics: PosterBoardScreenMetrics,
+                                          stateLimit: Int,
+                                          outputDirectory: URL,
+                                          log: @escaping @Sendable (String) -> Void,
+                                          progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        let metrics = capturedMetrics
+        log("  → document ruler: \(metrics.width)×\(metrics.height) "
+            + "(the device's current orientation)")
+        let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
+        try writeVideoLoopSkeleton(into: root, metrics: metrics,
+                                   orientation: plan.orientation,
+                                   depthEffect: plan.depthEffect,
+                                   motionEffect: plan.motionEffect)
+        log("  → 渲染配置：景深 \(plan.depthEffect ? "开" : "关")、动态 \(plan.motionEffect ? "开" : "关")")
+
+        let screenClass = Self.videoDocument(for: metrics,
+                                             orientation: plan.orientation).screenClass
+        let wallpaper = root.appendingPathComponent(
+            "versions/1/contents/9183.Custom-\(screenClass).wallpaper", conformingTo: .data)
+        let floating = wallpaper.appendingPathComponent(
+            "9183.Custom_Floating-\(screenClass).ca", conformingTo: .data)
+        let background = wallpaper.appendingPathComponent(
+            "9183.Custom_Background-\(screenClass).ca", conformingTo: .data)
+
+        let ca: URL
+        if plan.foreground {
+            try? FileManager.default.removeItem(at: background)
+            try FileManager.default.moveItem(at: floating, to: background)
+            ca = background
+        } else {
+            ca = background
+        }
+
+        log("  → state sync: decoding \(plan.name) into \(ca.lastPathComponent) "
+            + "(\(plan.stateFrames.summary))")
+        try await writeStateCAML(video: plan.video,
+                                 caDirectory: ca,
+                                 metrics: metrics,
+                                 orientation: plan.orientation,
+                                 stateLimit: stateLimit,
+                                 frames: plan.stateFrames,
+                                 log: log,
+                                 progress: progress)
+    }
+
+    /// The state-sync caml: N sibling frame layers, no keyframe animation,
+    /// and the three states carrying `zPosition` overrides.
+    private static func writeStateCAML(video: URL,
+                                       caDirectory: URL,
+                                       metrics: PosterBoardScreenMetrics,
+                                       orientation: VideoOrientation,
+                                       stateLimit: Int,
+                                       frames: PosterBoardStateFrames,
+                                       log: @escaping @Sendable (String) -> Void,
+                                       progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        let asset = AVURLAsset(url: video)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw DriftError("\(video.lastPathComponent) 没有视频轨道。")
+        }
+        let naturalSize = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let displayRect = Self.displayRect(naturalSize: naturalSize, transform: transform)
+        let width = max(1, Int(abs(displayRect.width).rounded()))
+        let height = max(1, Int(abs(displayRect.height).rounded()))
+        guard width > 0, height > 0 else {
+            throw DriftError("\(video.lastPathComponent) 报告了一个 "
+                + "\(width)×\(height) 的帧——没有可解码的内容。")
+        }
+        if transform != .identity {
+            log("  → \(video.lastPathComponent) carries a rotation transform; "
+                + "frames are decoded in display orientation "
+                + "(\(width)×\(height)) so the Lock Screen matches the preview.")
+        }
+
+        let assetDuration = try await asset.load(.duration)
+        let seconds = CMTimeGetSeconds(assetDuration)
+        guard seconds.isFinite, seconds > 0 else {
+            throw DriftError("\(video.lastPathComponent) 的时长读不出来。")
+        }
+        let fps = try await framesPerSecond(of: track)
+        let estimate = max(1, Int((seconds * fps).rounded()))
+        let count = min(stateLimit, max(2, estimate))
+        log("  → state sync: ~\(estimate) frame(s) at \(String(format: "%.2f", fps)) fps, "
+            + "sampling \(count) time point(s)")
+
+        let document = Self.videoDocument(for: metrics, orientation: orientation)
+        let docWidth = document.width
+        let docHeight = document.height
+        let units = (width: document.width, height: document.height, pixels: document.pixels)
+        let documentLayer = document.pixels
+
+        let frameWidth: Int
+        let frameHeight: Int
+        let layerScale: Double
+        let layerWidth: Double
+        let layerHeight: Double
+        let layerCenterX: Double
+        let layerCenterY: Double
+
+        if documentLayer {
+            frameWidth = docWidth
+            frameHeight = docHeight
+            layerScale = 1
+            layerWidth = Double(docWidth)
+            layerHeight = Double(docHeight)
+            layerCenterX = Double(docWidth) / 2
+            layerCenterY = Double(docHeight) / 2
+        } else {
+            let frameScale = min(1, Double(docWidth * metrics.scale) / Double(width),
+                                 Double(docHeight * metrics.scale) / Double(height))
+            frameWidth = max(1, Int((Double(width) * frameScale).rounded()))
+            frameHeight = max(1, Int((Double(height) * frameScale).rounded()))
+            if frameScale < 1 {
+                log("  → frames capped to the screen's pixels: "
+                    + "\(width)×\(height) → \(frameWidth)×\(frameHeight)")
+            }
+            let cover = max(Double(docWidth) / Double(frameWidth),
+                            Double(docHeight) / Double(frameHeight))
+            layerScale = cover * Self.depthScale
+            layerWidth = Double(frameWidth) * layerScale
+            layerHeight = Double(frameHeight) * layerScale
+            layerCenterX = Double(docWidth) / 2
+            layerCenterY = Double(docHeight) / 2
+        }
+
+        let assets = caDirectory.appendingPathComponent("assets", conformingTo: .data)
+        try? FileManager.default.removeItem(at: assets)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let tolerance = CMTime(value: 1, timescale: 600)
+        generator.requestedTimeToleranceBefore = tolerance
+        generator.requestedTimeToleranceAfter = tolerance
+
+        var written = 0
+        for index in 0..<count {
+            let fraction = Double(index) / Double(max(1, count - 1))
+            let sampled = min(max(0, seconds * fraction), max(0, seconds - 0.001))
+            let time = CMTime(seconds: sampled, preferredTimescale: 600)
+            let image: CGImage
+            do {
+                image = try await generator.image(at: time).image
+            } catch {
+                throw DriftError("状态同步取第 \(index + 1)/\(count) 帧失败："
+                    + error.localizedDescription)
+            }
+            let stored: CGImage?
+            if documentLayer {
+                stored = Self.composed(image, width: docWidth, height: docHeight)
+            } else {
+                stored = Self.scaled(image, toWidth: frameWidth,
+                                     height: frameHeight) ?? image
+            }
+            guard let stored else {
+                throw DriftError("\(video.lastPathComponent) 的某一帧无法按画布合成。")
+            }
+            let jpeg = try Self.jpeg(stored, quality: Self.stateJPEGQuality)
+            try jpeg.write(to: assets.appendingPathComponent("\(written).jpg"))
+            written += 1
+            // The sample count is exact, so this progress is exact too
+            // (Grace, 2026-12-03: the decode button shows a real bar).
+            progress?(Double(written) / Double(count))
+        }
+        guard written >= 2 else {
+            throw DriftError("这段视频采样后只有 \(written) 帧，状态过渡至少要两帧。"
+                + "请换一段更长的视频。")
+        }
+
+        let caml = Self.stateCAML(count: written,
+                                  docWidth: units.width, docHeight: units.height,
+                                  layerWidth: layerWidth, layerHeight: layerHeight,
+                                  centerX: layerCenterX, centerY: layerCenterY,
+                                  documentLayer: documentLayer,
+                                  frames: frames)
+        try caml.write(to: caDirectory.appendingPathComponent("main.caml"),
+                       atomically: true, encoding: .utf8)
+        try Self.indexXML(docWidth: units.width, docHeight: units.height,
+                          pixels: units.pixels).write(
+            to: caDirectory.appendingPathComponent("index.xml"),
+            atomically: true, encoding: .utf8)
+        log("  → state sync caml: \(written) frame layer(s), "
+            + "\(frames.summary), \(frameWidth)×\(frameHeight) frames in a "
+            + "\(units.width)×\(units.height) \(units.pixels ? "pixel" : "point") document")
+    }
+
+    /// The whole state-sync document: one layer per frame, laid out exactly
+    /// like the loop's single frame layer, plus the three `<LKState>` blocks
+    /// that override `zPosition`.
+    ///
+    /// The numbers are CAPlayground's (`VideoTab.tsx` — the reference
+    /// implementation of "Sync with state transition"): layers carry the
+    /// triangular spacing `-i(i+1)/2`, and the Unlock state carries
+    /// `i(2n-1-i)/2`. That pair is not decoration. With plain ranks
+    /// (`n-1-i` → `i`) every frame crosses every other frame at exactly the
+    /// halfway point of the transition, so the stack resolves as a single
+    /// order flip and the wallpaper shows only the first and the last frame.
+    /// The triangular pair makes frame i hand over to frame i+1 at
+    /// t = (i+1)/n, so the unlock walks every frame in order.
+    private static func stateCAML(count: Int,
+                                  docWidth: Int, docHeight: Int,
+                                  layerWidth: Double, layerHeight: Double,
+                                  centerX: Double, centerY: Double,
+                                  documentLayer: Bool,
+                                  frames: PosterBoardStateFrames) -> String {
+        // Frame 0 on top in the document itself, so a player that ignores the
+        // states still shows the first frame.
+        func initialZ(_ index: Int) -> Int { -(index * (index + 1)) / 2 }
+        func finalZ(_ index: Int) -> Int { index * (2 * count - 1 - index) / 2 }
+        let initial = (0..<count).map(initialZ)
+        let final = (0..<count).map(finalZ)
+
+        var lines: [String] = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", ""]
+        lines.append("<caml xmlns=\"http://www.apple.com/CoreAnimation/1.0\">")
+        if documentLayer {
+            lines.append("  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" hidden=\"0\" name=\"_FLOATING\" position=\"\(docWidth / 2) \(docHeight / 2)\">")
+            lines.append("    <sublayers>")
+            lines.append("      <CATransformLayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" allowsHitTesting=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"Chip\" position=\"\(docWidth / 2) \(docHeight / 2)\">")
+            lines.append("        <sublayers>")
+        } else {
+            lines.append("  <CALayer allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"1\" hidden=\"0\" name=\"Root Layer\" position=\"\(docWidth / 2) \(docHeight / 2)\">")
+            lines.append("    <backgroundColor opacity=\"0\" value=\"1 0 1\"/>")
+            lines.append("    <sublayers>")
+            lines.append("      <CALayer id=\"Chip\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" anchorPoint=\"0 0\" bounds=\"0 0 \(docWidth) \(docHeight)\" contentsFormat=\"RGBA8\" geometryFlipped=\"0\" hidden=\"0\" name=\"Chip\" position=\"0 0\">")
+            lines.append("        <sublayers>")
+        }
+        for i in 0..<count {
+            let bounds = documentLayer
+                ? "0 0 \(docWidth) \(docHeight)"
+                : "0 0 \(camlNumber(layerWidth)) \(camlNumber(layerHeight))"
+            let position = documentLayer
+                ? "\(docWidth / 2) \(docHeight / 2)"
+                : "\(camlNumber(centerX)) \(camlNumber(centerY))"
+            lines.append("          <CALayer id=\"frame_\(i)\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" contentsGravity=\"resizeAspectFill\" bounds=\"\(bounds)\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\" name=\"frame_\(i)\" position=\"\(position)\" zPosition=\"\(initial[i])\">")
+            lines.append("            <contents type=\"CGImage\" src=\"assets/\(i).jpg\"/>")
+            lines.append("          </CALayer>")
+        }
+        lines.append("        </sublayers>")
+        if documentLayer {
+            lines.append("      </CATransformLayer>")
+            lines.append("    </sublayers>")
+        } else {
+            lines.append("      </CALayer>")
+            lines.append("    </sublayers>")
+        }
+        lines.append("    <states>")
+        for state in [("Locked", frames.locked), ("Unlock", frames.unlock), ("Sleep", frames.sleep)] {
+            lines.append("      <LKState name=\"\(state.0)\">")
+            lines.append("        <elements>")
+            for i in 0..<count {
+                let value = state.1 == .beginning ? initial[i] : final[i]
+                lines.append("          <LKStateSetValue targetId=\"frame_\(i)\" keyPath=\"zPosition\"><value type=\"integer\" value=\"\(value)\"/></LKStateSetValue>")
+            }
+            lines.append("        </elements>")
+            lines.append("      </LKState>")
+        }
+        lines.append("    </states>")
+        lines.append("    <stateTransitions>")
+        for pair in [("*", "Unlock"), ("Unlock", "*"), ("*", "Locked"),
+                     ("Locked", "*"), ("*", "Sleep"), ("Sleep", "*")] {
+            lines.append("      <LKStateTransition fromState=\"\(pair.0)\" toState=\"\(pair.1)\">")
+            lines.append("        <elements/>")
+            lines.append("      </LKStateTransition>")
+        }
+        lines.append("    </stateTransitions>")
+        lines.append("  </CALayer>")
+        lines.append("</caml>")
+        return lines.joined(separator: "\n") + "\n"
     }
 
     /// `create_caml`: decode every frame, then write the frame list around them.
@@ -625,7 +963,8 @@ enum PosterBoardVideo {
                                   orientation: VideoOrientation,
                                   calculationMode: String,
                                   reverse: Bool,
-                                  log: @escaping @Sendable (String) -> Void) async throws {
+                                  log: @escaping @Sendable (String) -> Void,
+                                  progress: (@Sendable (Double) -> Void)? = nil) async throws {
         let asset = AVURLAsset(url: video)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw DriftError("\(video.lastPathComponent) 没有视频轨道。")
@@ -744,6 +1083,7 @@ enum PosterBoardVideo {
                                         duration: duration,
                                         reverse: reverse)
         var written = 0
+        var lastProgressPercent = -1
         try await decodeFrames(asset: asset, track: track,
                                displaySize: (width: width, height: height),
                                transform: displayTransform,
@@ -766,6 +1106,17 @@ enum PosterBoardVideo {
             try jpeg.write(to: assets.appendingPathComponent("\(written).jpg"))
             caml += PosterBoardTemplates.camlFrame(index: written)
             written += 1
+            if let progress {
+                // Real progress for the decode button (Grace, 2026-12-03):
+                // frames written over the estimated total. The estimate can
+                // run slightly short on variable-frame-rate videos, so the
+                // reported value holds under 100% until the decode is done.
+                let percent = Int((Double(written) / Double(estimate) * 100).rounded(.down))
+                if percent != lastProgressPercent {
+                    lastProgressPercent = percent
+                    progress(min(0.99, Double(written) / Double(estimate)))
+                }
+            }
             return true
         }
         guard written > 0 else {
@@ -1714,8 +2065,9 @@ enum PosterBoardVideo {
         return context.makeImage()
     }
 
-    private static func jpeg(_ image: CGImage) throws -> Data {
-        guard let data = UIImage(cgImage: image).jpegData(compressionQuality: jpegQuality) else {
+    private static func jpeg(_ image: CGImage,
+                             quality: CGFloat = jpegQuality) throws -> Data {
+        guard let data = UIImage(cgImage: image).jpegData(compressionQuality: quality) else {
             throw DriftError("解码后的某一帧无法编码为 JPEG。")
         }
         return data
