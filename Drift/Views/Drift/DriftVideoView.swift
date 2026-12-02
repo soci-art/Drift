@@ -366,7 +366,7 @@ struct DriftVideoView: View {
             if UIDevice.current.userInterfaceIdiom != .pad {
                 VStack(alignment: .leading, spacing: 3) {
                     Toggle("随解锁滑动播放", isOn: stateSyncBinding)
-                    Text("锁屏显示第一帧，解锁过程中逐帧推进，最多 60 帧。")
+                    Text("锁屏显示第一帧，解锁过程中逐帧推进，最多 120 帧。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if selection.stateSync {
@@ -434,7 +434,7 @@ struct DriftVideoView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             NativeNote(selection.stateSync
-                       ? "随解锁滑动最多 60 帧，按时间点取样；帧仍按画布像素存。"
+                       ? "随解锁滑动最多 120 帧，按时间点取样；帧仍按画布像素存。"
                        : "循环模式最多 400 帧、按原分辨率逐帧存，太长的视频会被拦下并说明。")
         }
         .frame(maxWidth: .infinity, alignment: .leading)

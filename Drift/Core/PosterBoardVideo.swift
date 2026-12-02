@@ -171,10 +171,10 @@ enum PosterBoardVideo {
     /// The cap for the state-sync mode. The frames there are not played
     /// back at the video's rate: the system steps through the stack over
     /// the unlock transition, so more frames buy smoothness only down to
-    /// the transition's own length. 60 full-screen JPEGs already cover an
-    /// unlock gesture, and the decode samples the video at time points
-    /// instead of decoding every frame and refusing long picks.
-    static let stateFrameLimit = 60
+    /// the transition's own length. 120 full-screen JPEGs is the field-proven
+    /// build3 count; the decode samples the video at 120 time points instead
+    /// of decoding every frame and refusing long picks.
+    static let stateFrameLimit = 120
 
     /// The JPEG quality frames are stored at. The reference relies
     /// on OpenCV's `imwrite` default of 95; Grace ruled original
@@ -185,9 +185,9 @@ enum PosterBoardVideo {
     /// difference on the Lock Screen.
     static let jpegQuality: CGFloat = 0.9
 
-    /// State-sync frames are transition samples, not playback frames: 60 of
-    /// them already cover an unlock gesture, and a lighter JPEG keeps the
-    /// 60 full-screen layers from turning into a hundred-megabyte pack.
+    /// State-sync frames are transition samples, not playback frames. A
+    /// lighter JPEG keeps 120 full-screen layers from turning into an
+    /// unnecessarily huge pack.
     static let stateJPEGQuality: CGFloat = 0.8
 
     /// Both halves of `create_*_files`, into `outputDirectory`.
