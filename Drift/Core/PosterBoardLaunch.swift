@@ -35,23 +35,20 @@ enum PosterBoardLaunch {
         let run: @MainActor () -> Bool
     }
 
-    // MARK: - Call sites
+    /// The launch path that last visibly took Drift out of the foreground
+    /// on this device, remembered for the rest of the process. Which path
+    /// works is a property of the device + system build, not of the call:
+    /// on Grace's iPhone (iOS 27.2 beta 2, log of 2026-12-03) the
+    /// SpringBoardServices request was accepted every time yet never once
+    /// performed the switch, while LaunchServices worked every time — the
+    /// old order burned two 1.2 s waits on the dead path before reaching
+    /// the working one, and the management page's old fire-and-forget
+    /// `open()` stopped at the first "accepted" and never switched at all.
+    /// Trying the remembered winner first makes repeat opens take a
+    /// single check; the full order still runs whenever it fails.
+    private static var lastWorkingPathName: String?
 
-    /// Best-effort request without waiting for the switch. Kept for callers
-    /// that only need to fire the request (the management page's activation
-    /// prompt); the post-write flows use `bringToFront()`.
-    @MainActor
-    static func open() -> Bool {
-        for path in launchPaths() {
-            if path.run() {
-                DriftEngine.shared.log("[打开] \(path.name)：请求已发出")
-                return true
-            }
-            DriftEngine.shared.log("[打开] \(path.name)：被拒绝")
-        }
-        DriftEngine.shared.log("[打开] 所有打开方式都被拒绝")
-        return false
-    }
+    // MARK: - Call sites
 
     /// Try every launch path until one visibly takes Drift out of the
     /// foreground. `false` is reserved for "no path even accepted the
@@ -61,7 +58,7 @@ enum PosterBoardLaunch {
     static func bringToFront() async -> Outcome {
         var accepted: String?
 
-        for path in launchPaths() {
+        for path in orderedLaunchPaths() {
             let requested = path.run()
             DriftEngine.shared.log("[打开] \(path.name)：\(requested ? "请求已发出" : "被拒绝")")
             guard requested else { continue }
@@ -71,6 +68,7 @@ enum PosterBoardLaunch {
             // this path did not work.
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             if leftForeground() {
+                lastWorkingPathName = path.name
                 DriftEngine.shared.log("[打开] 已离开前台（\(path.name)），PosterBoard 应在前台")
                 return Outcome(opened: true, detail: "\(path.name)：已切到前台")
             }
@@ -80,6 +78,7 @@ enum PosterBoardLaunch {
             if path.run() {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if leftForeground() {
+                    lastWorkingPathName = path.name
                     DriftEngine.shared.log("[打开] 重试后已离开前台（\(path.name)）")
                     return Outcome(opened: true, detail: "\(path.name)：重试后已切到前台")
                 }
@@ -95,6 +94,19 @@ enum PosterBoardLaunch {
     }
 
     // MARK: - Launch paths
+
+    /// The default order, with the path that last worked on this device
+    /// moved to the front (see `lastWorkingPathName`).
+    @MainActor
+    private static func orderedLaunchPaths() -> [LaunchPath] {
+        let paths = launchPaths()
+        guard let winner = lastWorkingPathName,
+              let index = paths.firstIndex(where: { $0.name == winner }),
+              index != 0 else { return paths }
+        var ordered = paths
+        ordered.insert(ordered.remove(at: index), at: 0)
+        return ordered
+    }
 
     @MainActor
     private static func launchPaths() -> [LaunchPath] {
