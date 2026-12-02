@@ -120,6 +120,10 @@ final class DecodedVideoLibrary: ObservableObject {
     @Published private(set) var items: [DecodedVideoItem] = []
     /// The source name of the decode currently running, if any.
     @Published private(set) var decodingName: String?
+    /// Real progress of the running decode, 0…1, when the decode can
+    /// measure it (frame-based modes); nil while idle or in the
+    /// live-photo mode, which has no frame count to measure against.
+    @Published private(set) var decodeProgress: Double?
 
     private struct Meta: Codable {
         var name: String
@@ -194,7 +198,7 @@ final class DecodedVideoLibrary: ObservableObject {
         guard decodingName == nil else { throw DriftError("已经有一个视频在解码了，等它解完再来。") }
         let name = selection.videoDisplayName ?? "Video"
         decodingName = name
-        defer { decodingName = nil }
+        defer { decodingName = nil; decodeProgress = nil }
 
         AppLog.op("开始解码：\(name)（画布：\(selection.videoOrientation.title)）")
 
@@ -206,6 +210,12 @@ final class DecodedVideoLibrary: ObservableObject {
         do {
             try await PosterBoardVideo.generate(plan: plan, outputDirectory: product) {
                 DriftEngine.shared.log($0)
+            } progress: { value in
+                Task { @MainActor [weak self] in
+                    // Reports are monotonic; drop any that land out of order.
+                    guard let self, value >= (self.decodeProgress ?? 0) else { return }
+                    self.decodeProgress = value
+                }
             }
         } catch {
             // A failed decode used to leave no trace in the log —

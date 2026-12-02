@@ -87,7 +87,7 @@ enum PosterBoardStateFrame: String, Codable, CaseIterable, Identifiable {
     case end
 
     var id: String { rawValue }
-    var title: String { self == .beginning ? "起始帧" : "结束帧" }
+    var title: String { self == .beginning ? "起始画面" : "结束画面" }
 }
 
 /// The three states' frame choices. The defaults are the reference's:
@@ -264,7 +264,8 @@ enum PosterBoardVideo {
 
     static func generate(plan: PosterBoardVideoPlan,
                          outputDirectory: URL,
-                         log: @escaping @Sendable (String) -> Void) async throws {
+                         log: @escaping @Sendable (String) -> Void,
+                         progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
         // Capture the screen before leaving the main actor. The descriptor
         // skeleton and the caml document are built from the same metrics,
         // and a decode that starts after a rotation must not re-read a
@@ -275,10 +276,12 @@ enum PosterBoardVideo {
             if plan.stateSync {
                 try await generateStateLoop(plan: plan, metrics: metrics,
                                             stateLimit: stateLimit,
-                                            outputDirectory: outputDirectory, log: log)
+                                            outputDirectory: outputDirectory, log: log,
+                                            progress: progress)
             } else if plan.loop {
                 try await generateLoop(plan: plan, metrics: metrics,
-                                       outputDirectory: outputDirectory, log: log)
+                                       outputDirectory: outputDirectory, log: log,
+                                       progress: progress)
             } else {
                 try await generateLivePhoto(plan: plan, outputDirectory: outputDirectory, log: log)
             }
@@ -622,7 +625,8 @@ enum PosterBoardVideo {
     private static func generateLoop(plan: PosterBoardVideoPlan,
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
-                                     log: @escaping @Sendable (String) -> Void) async throws {
+                                     log: @escaping @Sendable (String) -> Void,
+                                     progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
         // The document follows the screen's current orientation, and the
         // framing is moved onto that same ruler. A box measured before a
         // rotation swaps its offsets with the document's width/height; a box
@@ -666,7 +670,8 @@ enum PosterBoardVideo {
                             orientation: plan.orientation,
                             calculationMode: plan.calculationMode.rawValue,
                             reverse: plan.reverse,
-                            log: log)
+                            log: log,
+                            progress: progress)
     }
 
     // MARK: - CoreAnimation state sync
@@ -681,7 +686,8 @@ enum PosterBoardVideo {
                                           metrics capturedMetrics: PosterBoardScreenMetrics,
                                           stateLimit: Int,
                                           outputDirectory: URL,
-                                          log: @escaping @Sendable (String) -> Void) async throws {
+                                          log: @escaping @Sendable (String) -> Void,
+                                          progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
         let metrics = capturedMetrics
         log("  → document ruler: \(metrics.width)×\(metrics.height) "
             + "(the device's current orientation)")
@@ -718,7 +724,8 @@ enum PosterBoardVideo {
                                  orientation: plan.orientation,
                                  stateLimit: stateLimit,
                                  frames: plan.stateFrames,
-                                 log: log)
+                                 log: log,
+                                 progress: progress)
     }
 
     /// The state-sync caml: N sibling frame layers, no keyframe animation,
@@ -729,7 +736,8 @@ enum PosterBoardVideo {
                                        orientation: VideoOrientation,
                                        stateLimit: Int,
                                        frames: PosterBoardStateFrames,
-                                       log: @escaping @Sendable (String) -> Void) async throws {
+                                       log: @escaping @Sendable (String) -> Void,
+                                       progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
         let asset = AVURLAsset(url: video)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw DriftError("\(video.lastPathComponent) 没有视频轨道。")
@@ -835,6 +843,9 @@ enum PosterBoardVideo {
             let jpeg = try Self.jpeg(stored, quality: Self.stateJPEGQuality)
             try jpeg.write(to: assets.appendingPathComponent("\(written).jpg"))
             written += 1
+            // The sample count is exact, so this progress is exact too
+            // (Grace, 2026-12-03: the decode button shows a real bar).
+            progress?(Double(written) / Double(count))
         }
         guard written >= 2 else {
             throw DriftError("这段视频采样后只有 \(written) 帧，状态过渡至少要两帧。"
@@ -949,7 +960,8 @@ enum PosterBoardVideo {
                                   orientation: VideoOrientation,
                                   calculationMode: String,
                                   reverse: Bool,
-                                  log: @escaping @Sendable (String) -> Void) async throws {
+                                  log: @escaping @Sendable (String) -> Void,
+                                  progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
         let asset = AVURLAsset(url: video)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw DriftError("\(video.lastPathComponent) 没有视频轨道。")
@@ -1068,6 +1080,7 @@ enum PosterBoardVideo {
                                         duration: duration,
                                         reverse: reverse)
         var written = 0
+        var lastProgressPercent = -1
         try await decodeFrames(asset: asset, track: track,
                                displaySize: (width: width, height: height),
                                transform: displayTransform,
@@ -1090,6 +1103,17 @@ enum PosterBoardVideo {
             try jpeg.write(to: assets.appendingPathComponent("\(written).jpg"))
             caml += PosterBoardTemplates.camlFrame(index: written)
             written += 1
+            if let progress {
+                // Real progress for the decode button (Grace, 2026-12-03):
+                // frames written over the estimated total. The estimate can
+                // run slightly short on variable-frame-rate videos, so the
+                // reported value holds under 100% until the decode is done.
+                let percent = Int((Double(written) / Double(estimate) * 100).rounded(.down))
+                if percent != lastProgressPercent {
+                    lastProgressPercent = percent
+                    progress(min(0.99, Double(written) / Double(estimate)))
+                }
+            }
             return true
         }
         guard written > 0 else {
