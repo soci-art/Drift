@@ -346,6 +346,21 @@ struct DriftRootView: View {
                 session.noticeText = problems.map { "「\($0.name)」" }.joined(separator: "、")
                     + "的结构有点问题，导入时自动修了一次没修好，现在刷可能会找不到壁纸。"
             }
+            // Grace, 2026-12-02: size and structure mismatches import
+            // with warnings now — shown once here, appended to the
+            // repair notice when both fire.
+            let warnings = packs.flatMap { pack in
+                pack.importWarnings.map { "「\(pack.name)」" + $0 }
+            }
+            if !warnings.isEmpty {
+                let warningText = warnings.joined(separator: "\n")
+                if problems.isEmpty {
+                    session.noticeTitle = "导入提醒"
+                    session.noticeText = warningText
+                } else {
+                    session.noticeText = (session.noticeText ?? "") + "\n" + warningText
+                }
+            }
         } catch {
             session.errorText = error.localizedDescription
         }

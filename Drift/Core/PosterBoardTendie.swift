@@ -112,6 +112,17 @@ struct PosterBoardTendie: Identifiable, Hashable {
     let descriptorCount: Int
     let isContainer: Bool
     let isUnsafeContainer: Bool
+    /// Import-time warnings (Grace, 2026-12-02): a pack whose canvas
+    /// was made for another screen, or whose structure Drift does not
+    /// recognise, still imports — the import sites show these lines
+    /// in one notice and the user decides whether to flash it.
+    let structureWarning: String?
+    var sizeWarning: String? = nil
+    /// Both warnings, structure first, as sentence fragments the
+    /// import sites print after the pack's name.
+    var importWarnings: [String] {
+        [structureWarning, sizeWarning].compactMap { $0 }
+    }
     /// Which extension this pack's descriptors are injected under. User-chosen,
     /// because the pack does not carry it; see `PosterBoardPosterType`.
     var posterType: PosterBoardPosterType
@@ -200,10 +211,13 @@ struct PosterBoardTendie: Identifiable, Hashable {
             }
         }
 
-        if descriptors == 0 && !container {
-            throw DriftError("\(url.lastPathComponent) 里既没有描述文件也没有"
-                + "container — it does not look like a .tendies pack.")
-        }
+        // Grace, 2026-12-02: no descriptors and no container no
+        // longer refuses the pack — it imports with a warning and
+        // the user decides. (A file that is not a readable archive
+        // at all still throws above: there is nothing to import.)
+        self.structureWarning = (descriptors == 0 && !container)
+            ? "的结构和 Drift 认的不一样：里面没找到描述文件，可能刷不进去。"
+            : nil
         // The pack's own say-so, when it carries one (Grace, 2026-11-15:
         // judge by the descriptor identifier, not only by path words —
         // a bare Mercury pack's paths are bare numbers and carry no
@@ -545,15 +559,10 @@ enum PosterBoardImports {
         } catch {
             let packError = error
             let bagged = importBag(from: file, progress: progress)
-            if !bagged.packs.isEmpty {
-                AppLog.op("导入：从 \(sourceName) 里取出 \(bagged.packs.count) 个壁纸包")
+            if !bagged.isEmpty {
+                AppLog.op("导入：从 \(sourceName) 里取出 \(bagged.count) 个壁纸包")
                 AppLog.timing("导入压缩包 \(sourceName)", since: started)
-                return (bagged.packs, nil)
-            }
-            // A bag whose every pack was refused for its screen size:
-            // the refusal is the news, not the pack attempt's error.
-            if let refusal = bagged.refusal {
-                return (nil, WrongScreenSizeError(message: refusal))
+                return (bagged, nil)
             }
             return (nil, packError)
         }
@@ -562,19 +571,17 @@ enum PosterBoardImports {
     /// Every pack inside a bag archive, imported one at a time: each
     /// entry is extracted to a scratch file and stored from there, so
     /// a bag of large packs never holds more than one on disk outside
-    /// the library itself — and none of them in memory. A pack
-    /// refused for its screen size is skipped like an unusable one,
-    /// but the first refusal's wording rides back with the result:
-    /// when nothing in the bag could be taken, that refusal is what
-    /// the user needs to hear.
+    /// the library itself — and none of them in memory. An entry that
+    /// cannot be stored at all is skipped; size and structure
+    /// mismatches no longer skip — they ride back on the pack as
+    /// warnings (Grace, 2026-12-02).
     private static func importBag(from file: URL,
                                   progress: ((Double) -> Void)?)
-        -> (packs: [PosterBoardTendie], refusal: String?) {
+        -> [PosterBoardTendie] {
         guard let archive = try? Archive(url: file, accessMode: .read)
-        else { return ([], nil) }
+        else { return [] }
         let fm = FileManager.default
         var result: [PosterBoardTendie] = []
-        var refusal: String?
         let entries = archive.filter {
             $0.type == .file && $0.path.lowercased().hasSuffix(".tendies")
         }
@@ -597,9 +604,6 @@ enum PosterBoardImports {
                 let tendie = try storePackCopying(from: scratch,
                                                   named: normalizedName(for: entryName))
                 result.append(contentsOf: finishImport(tendie))
-            } catch let error as WrongScreenSizeError {
-                if refusal == nil { refusal = error.message }
-                AppLog.warn("导入：压缩包里的 \(entryName) 尺寸对不上，跳过")
             } catch {
                 AppLog.warn("导入：压缩包里的 \(entryName) 不是能用的壁纸包，跳过")
             }
@@ -607,7 +611,7 @@ enum PosterBoardImports {
                 progress(min(1, Double(doneBytes) / Double(totalBytes)))
             }
         }
-        return (result, refusal)
+        return result
     }
 
     /// Whether a file starts with the ZIP signature ("PK").
@@ -646,21 +650,12 @@ enum PosterBoardImports {
         return (base.isEmpty ? "壁纸包" : base) + ".tendies"
     }
 
-    /// A pack refused at import because it was made for a different
-    /// screen size (Grace, 2026-11-28). Its own type so the bag
-    /// importer can tell a refusal — which the user must hear about
-    /// when nothing in the bag could be taken — from an ordinary
-    /// unusable entry, which is skipped quietly.
-    private struct WrongScreenSizeError: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    /// Refuse a stored pack whose canvas was made for another screen
-    /// size (Grace, 2026-11-28: on an iPad an iPhone pack can never
-    /// match the lock screen — letting it in only postpones the
-    /// discovery to flash time, where it reads as a broken wallpaper
-    /// rather than a wrong-sized one).
+    /// The warning for a stored pack whose canvas was made for
+    /// another screen size, or nil when it fits. This was a refusal
+    /// from 2026-11-28 to 2026-12-02 (Grace: on an iPad an iPhone
+    /// pack can never match the lock screen); Grace, 2026-12-02:
+    /// it imports anyway and the warning is the user's to weigh —
+    /// other tools flash such packs without asking.
     ///
     /// The pack's canvases are every size it declares: each
     /// descriptor's `logicalScreenClass` and each layer document's
@@ -668,13 +663,12 @@ enum PosterBoardImports {
     /// passes — any one canvas within the flash gate's tolerance of
     /// the running screen is enough. On a phone, any phone-sized
     /// canvas passes as well (Grace, 2026-11-29: iPhone models
-    /// differ by a size step and their packs interchange; iPad
-    /// keeps the strict match). A readable pack that declares
-    /// nothing is measured by the size the converter itself assumes
-    /// for it (390×844); a file that is not an archive at all is left
-    /// to the validator's own error.
-    private static func refuseIfWrongScreenSize(file: URL, name: String) throws {
-        guard let archive = try? Archive(url: file, accessMode: .read) else { return }
+    /// differ by a size step and their packs interchange). A readable
+    /// pack that declares nothing is measured by the size the
+    /// converter itself assumes for it (390×844); a file that is not
+    /// an archive at all is left to the validator's own error.
+    private static func wrongScreenSizeWarning(file: URL, name: String) -> String? {
+        guard let archive = try? Archive(url: file, accessMode: .read) else { return nil }
         var canvases: [(width: Int, height: Int)] = []
         for entry in archive where entry.path.hasSuffix("Wallpaper.plist") {
             guard let data = entryData(entry, in: archive),
@@ -701,7 +695,7 @@ enum PosterBoardImports {
         if candidates.contains(where: {
             abs($0.width - current.width) <= toleranceW
                 && abs($0.height - current.height) <= toleranceH
-        }) { return }
+        }) { return nil }
         // Phone packs pass on any phone (Grace, 2026-11-29): iPhone
         // canvases differ by a model step (a 390×844 pack against
         // a 440×956 phone), and a cover-style pack survives that.
@@ -712,14 +706,14 @@ enum PosterBoardImports {
         // iPhone is at most 440 wide, every iPad at least 744.
         if PosterBoardVideo.deviceScreenMetrics().idiom == "iphone",
            candidates.contains(where: { min($0.width, $0.height) < 600 }) {
-            return
+            return nil
         }
         let first = candidates[0]
-        let message = "「\(name)」是按 \(first.width)×\(first.height) 的屏幕做的，"
+        let message = "是按 \(first.width)×\(first.height) 的屏幕做的，"
             + "这台机器是 \(current.width)×\(current.height)，尺寸对不上，"
-            + "刷上去锁屏画面会变形。已拒绝导入，请换按这台机器尺寸做的壁纸包。"
-        AppLog.warn("导入拒绝：\(message)")
-        throw WrongScreenSizeError(message: message)
+            + "刷上去锁屏画面可能变形。"
+        AppLog.warn("导入提醒：「\(name)」\(message)")
+        return message
     }
 
     /// One archive entry's bytes. Only ever called on plist and
@@ -771,8 +765,9 @@ enum PosterBoardImports {
             throw DriftError("无法把 \(name) 拷贝进应用：" + error.localizedDescription)
         }
         do {
-            try refuseIfWrongScreenSize(file: destination, name: name)
-            return try PosterBoardTendie(url: destination)
+            var tendie = try PosterBoardTendie(url: destination)
+            tendie.sizeWarning = wrongScreenSizeWarning(file: destination, name: name)
+            return tendie
         } catch {
             try? FileManager.default.removeItem(at: destination)
             throw error
@@ -853,6 +848,14 @@ enum PosterBoardImports {
             } else {
                 AppLog.warn("导入：\(clean.name) 查到结构问题，这次自动修复没成功")
             }
+        }
+        // The size warning was measured on the pack as imported; the
+        // re-reads above (repair, swap) rebuild the object from disk
+        // and would drop it — carry it onto whatever joins the list.
+        result = result.map { pack in
+            var pack = pack
+            pack.sizeWarning = tendie.sizeWarning
+            return pack
         }
         return result
     }
