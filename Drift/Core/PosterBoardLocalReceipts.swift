@@ -86,8 +86,10 @@ enum PosterBoardLocalReceipts {
         let folderName: String
         let numericID: Int
         /// 原样写兜底的目标目录；nil 走 `descriptorsParentPath` 的老路。
-        let parent: String? = nil
-        let note: String? = nil
+        /// `var` 不是随手写的：带默认值的 `let` 不进成员初始化器，
+        /// 调用处传 parent/note 会被判多余参数（2026-12-02 构建实证）。
+        var parent: String? = nil
+        var note: String? = nil
     }
 
     static func remember(_ writes: [TunnelWrite],
@@ -121,7 +123,8 @@ enum PosterBoardLocalReceipts {
         let folderName: String
         let numericID: Int
         let parent: String
-        let note: String? = nil
+        /// `var` 同 TunnelWrite：带默认值的 `let` 不进成员初始化器。
+        var note: String? = nil
     }
 
     static func remember(_ writes: [KernelWrite], confirmed: Set<String>) {

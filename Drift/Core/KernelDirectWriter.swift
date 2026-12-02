@@ -554,7 +554,7 @@ enum KernelDirectWriter {
 
         let expected = Set(pending.map(\.key))
         // 原样写没有数据库行，登记复查只针对正常描述符；原样写按盘上目录算。
-        let expectedRegistered = Set(registrationItems.map(\.key))
+        let expectedRegistered = Set(registrationItems.map { "\($0.extensionID)/\($0.uuid)" })
         let missingRegistration = expectedRegistered.subtracting(registered)
         let missingDirectories = expected.subtracting(directoriesPresent)
 
