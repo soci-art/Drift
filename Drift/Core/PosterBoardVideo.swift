@@ -265,7 +265,7 @@ enum PosterBoardVideo {
     static func generate(plan: PosterBoardVideoPlan,
                          outputDirectory: URL,
                          log: @escaping @Sendable (String) -> Void,
-                         progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
+                         progress: (@Sendable (Double) -> Void)? = nil) async throws {
         // Capture the screen before leaving the main actor. The descriptor
         // skeleton and the caml document are built from the same metrics,
         // and a decode that starts after a rotation must not re-read a
@@ -626,7 +626,7 @@ enum PosterBoardVideo {
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
                                      log: @escaping @Sendable (String) -> Void,
-                                     progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
+                                     progress: (@Sendable (Double) -> Void)? = nil) async throws {
         // The document follows the screen's current orientation, and the
         // framing is moved onto that same ruler. A box measured before a
         // rotation swaps its offsets with the document's width/height; a box
@@ -687,7 +687,7 @@ enum PosterBoardVideo {
                                           stateLimit: Int,
                                           outputDirectory: URL,
                                           log: @escaping @Sendable (String) -> Void,
-                                          progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
+                                          progress: (@Sendable (Double) -> Void)? = nil) async throws {
         let metrics = capturedMetrics
         log("  → document ruler: \(metrics.width)×\(metrics.height) "
             + "(the device's current orientation)")
@@ -737,7 +737,7 @@ enum PosterBoardVideo {
                                        stateLimit: Int,
                                        frames: PosterBoardStateFrames,
                                        log: @escaping @Sendable (String) -> Void,
-                                       progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
+                                       progress: (@Sendable (Double) -> Void)? = nil) async throws {
         let asset = AVURLAsset(url: video)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw DriftError("\(video.lastPathComponent) 没有视频轨道。")
@@ -961,7 +961,7 @@ enum PosterBoardVideo {
                                   calculationMode: String,
                                   reverse: Bool,
                                   log: @escaping @Sendable (String) -> Void,
-                                  progress: (@escaping @Sendable (Double) -> Void)? = nil) async throws {
+                                  progress: (@Sendable (Double) -> Void)? = nil) async throws {
         let asset = AVURLAsset(url: video)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw DriftError("\(video.lastPathComponent) 没有视频轨道。")
