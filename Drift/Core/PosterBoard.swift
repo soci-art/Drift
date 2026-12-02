@@ -266,6 +266,13 @@ struct PosterBoardSelection {
     var depthEffect = false
     var motionEffect = false
 
+    /// 「跟随状态过渡同步」 (Grace, 2026-12-02): on, the product becomes a
+    /// frame stack driven by the Locked / Unlock / Sleep states instead of
+    /// a looping keyframe animation, so the video plays along with the
+    /// unlock swipe. Implies `loop`: the live-photo shape has no caml.
+    var stateSync = false
+    var stateFrames = PosterBoardStateFrames()
+
     /// A reset is a one-shot instruction, so it is deliberately **not** persisted: a
     /// "Full Reset" that survived a launch would be a loaded gun. Upstream holds it in
     /// memory for the same reason.
@@ -298,7 +305,9 @@ struct PosterBoardSelection {
                                     calculationMode: calculationMode,
                                     depthEffect: depthEffect,
                                     motionEffect: motionEffect,
-                                    orientation: videoOrientation)
+                                    orientation: videoOrientation,
+                                    stateSync: stateSync,
+                                    stateFrames: stateFrames)
     }
 
     /// The reference's own summary of what an apply will carry, for the log.
@@ -312,6 +321,9 @@ struct PosterBoardSelection {
         if let video { parts.append("video \(video.lastPathComponent)") }
         if preGeneratedVideoDirectory != nil {
             parts.append("video \(preGeneratedVideoName ?? "Video") (pre-decoded)")
+        }
+        if stateSync {
+            parts.append("state sync \(stateFrames.summary)")
         }
         return parts.isEmpty ? "nothing" : parts.joined(separator: ", ")
     }

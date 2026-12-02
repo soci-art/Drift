@@ -33,6 +33,10 @@ struct DecodedVideoItem: Identifiable, Equatable {
     /// what it carries.
     let depthEffect: Bool
     let motionEffect: Bool
+    /// The 「跟随状态过渡同步」 options the decode was made with
+    /// (Grace, 2026-12-02); `stateFrames` is nil when the switch was off.
+    let stateSync: Bool
+    let stateFrames: PosterBoardStateFrames?
     /// Decoded frame count for a loop; nil for the live-photo shape.
     let frameCount: Int?
     /// Frame size in pixels (0 when it could not be read back).
@@ -61,7 +65,10 @@ struct DecodedVideoItem: Identifiable, Equatable {
         } else {
             parts.append("非循环（实况照片式）")
         }
-        if reverse { parts.append("倒放") }
+        if stateSync {
+            parts.append("状态同步")
+            if let stateFrames { parts.append(stateFrames.summary) }
+        } else if reverse { parts.append("倒放") }
         if foreground { parts.append("前景层") }
         parts.append(orientation.title)
         if depthEffect { parts.append("景深效果") }
@@ -88,6 +95,8 @@ struct DecodedVideoItem: Identifiable, Equatable {
         selection.depthEffect = depthEffect
         selection.motionEffect = motionEffect
         selection.videoOrientation = orientation
+        selection.stateSync = stateSync
+        selection.stateFrames = stateFrames ?? PosterBoardStateFrames()
         return selection
     }
 }
@@ -111,6 +120,10 @@ final class DecodedVideoLibrary: ObservableObject {
     @Published private(set) var items: [DecodedVideoItem] = []
     /// The source name of the decode currently running, if any.
     @Published private(set) var decodingName: String?
+    /// Real progress of the running decode, 0…1, when the decode can
+    /// measure it (frame-based modes); nil while idle or in the
+    /// live-photo mode, which has no frame count to measure against.
+    @Published private(set) var decodeProgress: Double?
 
     private struct Meta: Codable {
         var name: String
@@ -125,6 +138,10 @@ final class DecodedVideoLibrary: ObservableObject {
         /// switches existed read as both off.
         var depthEffect: Bool?
         var motionEffect: Bool?
+        /// Optional on purpose: metas written before state sync existed
+        /// read as off.
+        var stateSync: Bool?
+        var stateFrames: PosterBoardStateFrames?
         var frameCount: Int?
         var width: Int
         var height: Int
@@ -161,6 +178,8 @@ final class DecodedVideoLibrary: ObservableObject {
                 orientation: VideoOrientation(rawValue: meta.orientation ?? "") ?? .portrait,
                 depthEffect: meta.depthEffect ?? false,
                 motionEffect: meta.motionEffect ?? false,
+                stateSync: meta.stateSync ?? false,
+                stateFrames: meta.stateSync == true ? (meta.stateFrames ?? PosterBoardStateFrames()) : nil,
                 frameCount: meta.frameCount,
                 width: meta.width,
                 height: meta.height,
@@ -179,7 +198,7 @@ final class DecodedVideoLibrary: ObservableObject {
         guard decodingName == nil else { throw DriftError("已经有一个视频在解码了，等它解完再来。") }
         let name = selection.videoDisplayName ?? "Video"
         decodingName = name
-        defer { decodingName = nil }
+        defer { decodingName = nil; decodeProgress = nil }
 
         AppLog.op("开始解码：\(name)（画布：\(selection.videoOrientation.title)）")
 
@@ -191,6 +210,12 @@ final class DecodedVideoLibrary: ObservableObject {
         do {
             try await PosterBoardVideo.generate(plan: plan, outputDirectory: product) {
                 DriftEngine.shared.log($0)
+            } progress: { value in
+                Task { @MainActor [weak self] in
+                    // Reports are monotonic; drop any that land out of order.
+                    guard let self, value >= (self.decodeProgress ?? 0) else { return }
+                    self.decodeProgress = value
+                }
             }
         } catch {
             // A failed decode used to leave no trace in the log —
@@ -227,6 +252,8 @@ final class DecodedVideoLibrary: ObservableObject {
                         orientation: selection.videoOrientation.rawValue,
                         depthEffect: selection.depthEffect,
                         motionEffect: selection.motionEffect,
+                        stateSync: selection.stateSync,
+                        stateFrames: selection.stateSync ? selection.stateFrames : nil,
                         frameCount: frameCount,
                         width: width,
                         height: height,

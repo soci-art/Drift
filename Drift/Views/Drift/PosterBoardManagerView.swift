@@ -225,13 +225,21 @@ struct PosterBoardManagerView: View {
     private func runActivation() {
         switch activationKind {
         case .endPosterBoard:
-            let opened = PosterBoardLaunch.open()
-            notice = ManagerNotice(
-                title: opened ? "已打开 PosterBoard" : "请手动打开",
-                message: opened
-                    ? "请在应用切换器里上滑结束 PosterBoard，然后检查锁定屏幕壁纸选择器，删掉的壁纸就没了。"
-                    : "请打开锁定屏幕壁纸选择器来刷新 PosterBoard；如果删掉的壁纸还在，请在应用切换器里上滑结束 PosterBoard 后再看。",
-                offersRefresh: false)
+            // The verified bring-to-front, same as the post-write flows
+            // (Grace, 2026-12-03): the old fire-and-forget `open()` stopped
+            // at the first launch path that merely accepted the request —
+            // on her device SpringBoardServices accepts every time and
+            // never switches, so the prompt claimed 已打开 while nothing
+            // had moved.
+            Task {
+                let launch = await PosterBoardLaunch.bringToFront()
+                notice = ManagerNotice(
+                    title: launch.opened ? "已打开 PosterBoard" : "请手动打开",
+                    message: launch.opened
+                        ? "请在应用切换器里上滑结束 PosterBoard，然后检查锁定屏幕壁纸选择器，删掉的壁纸就没了。"
+                        : "请打开锁定屏幕壁纸选择器来刷新 PosterBoard；如果删掉的壁纸还在，请在应用切换器里上滑结束 PosterBoard 后再看。",
+                    offersRefresh: false)
+            }
         case .restartPosterBoard:
             Task {
                 let result = await session.restartPosterBoardUnderCover()
