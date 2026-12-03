@@ -248,24 +248,15 @@ struct PosterBoardSelection {
     /// screen canvas.
     var videoOrientation: VideoOrientation = .portrait
 
-    /// The four options the reference keeps on the tweak object.
+    /// The two options the reference keeps on the tweak object.
     var loop = true
     var reverse = false
-    var foreground = false
-    var calculationMode: PosterBoardCalculationMode = .linear
 
-    /// Whether the system may process the lock-screen picture
-    /// (video page switches, Grace, 2026-11-28): the depth effect
-    /// (the clock slipping behind the subject, with the system
-    /// free to shift and scale planes) and the motion effect
-    /// (parallax travel, which the system feeds by rendering the
-    /// picture oversized). Both default OFF — off means the
-    /// picture reaches the Lock Screen as decoded, matching the
-    /// preview. They are written into the product's rendering
-    /// configuration at decode time, like the options above.
-    var depthEffect = false
-    var motionEffect = false
-
+    /// Foreground promotion, the depth effect and the motion effect
+    /// are fixed OFF and frame timing is fixed linear (Grace,
+    /// 2026-12-03): the video page no longer offers switches for
+    /// them, and the generator pins all of it at decode, so the
+    /// picture reaches the Lock Screen exactly as decoded.
     /// 「跟随状态过渡同步」 (Grace, 2026-12-02): on, the product becomes a
     /// frame stack driven by the Locked / Unlock / Sleep states instead of
     /// a looping keyframe animation, so the video plays along with the
@@ -301,10 +292,6 @@ struct PosterBoardSelection {
                                     thumbnail: thumbnail,
                                     loop: loop,
                                     reverse: reverse,
-                                    foreground: foreground,
-                                    calculationMode: calculationMode,
-                                    depthEffect: depthEffect,
-                                    motionEffect: motionEffect,
                                     orientation: videoOrientation,
                                     stateSync: stateSync,
                                     stateFrames: stateFrames)
