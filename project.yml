@@ -326,6 +326,18 @@ targets:
         PRODUCT_NAME: DriftShareExtension
         CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
 
+  # Minimal unit tests for the pure logic whose mistakes cost the most
+  # (Ponytail audit, Grace 2026-12-03): the raw-write fallback's tree
+  # alignment, the version comparison behind the update gate, and the
+  # state-sync triangular z-order. Run by .github/workflows/test.yml.
+  DriftTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: DriftTests
+    dependencies:
+      - target: Drift
+
 schemes:
   Drift:
     build:
@@ -333,3 +345,7 @@ schemes:
         Drift: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - DriftTests
