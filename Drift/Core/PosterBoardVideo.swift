@@ -169,12 +169,6 @@ enum PosterBoardVideo {
     /// Pocket-Poster and Placard both ship — superseding 0.9 here.
     static let jpegQuality: CGFloat = 0.7
 
-    /// State-sync frames are transition samples, not playback frames. A
-    /// lighter JPEG keeps the full-screen layer stack from turning into an
-    /// unnecessarily huge pack. Briefly 0.8; Grace unified every quality
-    /// at 0.7 on 2026-12-03, so this now matches `jpegQuality`.
-    static let stateJPEGQuality: CGFloat = 0.7
-
     /// Both halves of `create_*_files`, into `outputDirectory`.
     ///
     /// Off the main thread on purpose. Decoding up to 400 frames and encoding
@@ -795,7 +789,7 @@ enum PosterBoardVideo {
             guard let stored else {
                 throw DriftError("\(video.lastPathComponent) 的某一帧无法按画布合成。")
             }
-            let jpeg = try Self.jpeg(stored, quality: Self.stateJPEGQuality)
+            let jpeg = try Self.jpeg(stored, quality: Self.jpegQuality)
             try jpeg.write(to: assets.appendingPathComponent("\(written).jpg"))
             written += 1
             // The sample count is exact, so this progress is exact too
@@ -837,7 +831,7 @@ enum PosterBoardVideo {
     /// order flip and the wallpaper shows only the first and the last frame.
     /// The triangular pair makes frame i hand over to frame i+1 at
     /// t = (i+1)/n, so the unlock walks every frame in order.
-    private static func stateCAML(count: Int,
+    static func stateCAML(count: Int,
                                   docWidth: Int, docHeight: Int,
                                   layerWidth: Double, layerHeight: Double,
                                   centerX: Double, centerY: Double,

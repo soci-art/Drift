@@ -47,9 +47,11 @@ enum PosterBoardRawWrite {
     static let recheckInvisibleLine = "原样写条目复查不可见：商店的枚举/数据库口径数不到它，"
         + "文件已按原样写在盘上，按系统自行收录处理；这不是写入失败"
 
-    /// 与 `findDescriptors` 认识的描述符目录名一致。
+    /// 与 `findDescriptors` 认识的描述符目录名一致（含它第三种找法的
+    /// 两个 video- 名字，缺了它们时那种树会被误当裸载荷）。
     private static let descriptorMarkers = [
         "descriptors", "descriptor", "ordered-descriptors", "ordered-descriptor",
+        "video-descriptors", "video-descriptor",
     ]
 
     /// 算出一棵解包树的原样写计划，并把验收要的日志行全部打出。
@@ -192,9 +194,15 @@ enum PosterBoardRawWrite {
 
     // MARK: - Tree shapes
 
-    /// 树里带 `Extensions/` 的目录，浅的优先。
+    /// 树里带 `Extensions/` 的目录，浅的优先。根目录自己也算候选：
+    /// 树根直接放 `Extensions/` 的包没有外壳目录，只看子目录会把它
+    /// 漏掉、当成裸载荷整棵塞错位置。
     private static func extensionAnchors(in root: URL) -> [URL] {
         var found: [(URL, Int)] = []
+        if FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("Extensions").path) {
+            found.append((root, -1))
+        }
         func walk(_ directory: URL, depth: Int) {
             guard depth > 0 else { return }
             for child in PosterBoardAirlift.directories(directory) {
@@ -256,15 +264,19 @@ enum PosterBoardRawWrite {
            let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return value
         }
-        // 有些包把它放在 versions/<n>/ 里；取第一个能读到的。
+        // 有些包把它放在 versions/<n>/ 里。枚举顺序不固定，多份时先
+        // 按路径排序再取第一个能读到的，免得日志与预查警告报错号。
         guard let walker = FileManager.default.enumerator(
             at: folder, includingPropertiesForKeys: nil) else { return nil }
+        var candidates: [URL] = []
         while let url = walker.nextObject() as? URL {
-            guard url.lastPathComponent == identifierFileName,
-                  let text = try? String(contentsOf: url, encoding: .utf8),
-                  let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            else { continue }
-            return value
+            if url.lastPathComponent == identifierFileName { candidates.append(url) }
+        }
+        for url in candidates.sorted(by: { $0.path < $1.path }) {
+            if let text = try? String(contentsOf: url, encoding: .utf8),
+               let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return value
+            }
         }
         return nil
     }

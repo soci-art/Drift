@@ -1,0 +1,102 @@
+name: Build tests (device SDK)
+
+on:
+  # The app cannot build for the simulator: three vendored frameworks
+  # (IDevice, EMProxy-dynamic, AirliftFFI) ship device-only slices, so
+  # no simulator-hosted test can ever run for this app. What GitHub can
+  # verify is that the app plus the whole test bundle compile and link
+  # against the real device SDK — the same SDK the release build uses.
+  # Runs on every push to the prerelease branch and on manual dispatch
+  # (dispatch becomes available once this file also exists on the
+  # default branch, a GitHub rule). Publishes nothing.
+  push:
+    branches:
+      - prerelease
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build tests (device SDK)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Cache Rust dependencies and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Vendor/AirliftFFI/rust-core/target
+          key: ${{ runner.os }}-airlift-${{ hashFiles('Vendor/AirliftFFI/rust-core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-airlift-
+
+      - name: Check toolchain
+        run: bash scripts/check-xcode-toolchain.sh
+
+      - name: Install Rust and the iOS target
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          . "$HOME/.cargo/env"
+          rustup target add aarch64-apple-ios
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Rebuild AirliftFFI
+        run: bash scripts/build-airlift-ffi-ios.sh --install
+
+      - name: Install XcodeGen
+        env:
+          XCODEGEN_VERSION: 2.46.0
+        run: |
+          set -euo pipefail
+          DEST="$RUNNER_TEMP/xcodegen"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          if ! curl -fsSL --max-time 90 --retry 2 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"; then
+            echo "GitHub download failed — using the mirrored copy"
+            curl -fsSL --max-time 120 -o "$RUNNER_TEMP/xcodegen.zip" \
+              "https://muse.ai/files/1368012179736313/1689682835907867/vqyshyzj09aj4471ec9f6h46/xcodegen-2.46.0.zip"
+          fi
+          echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$DEST"
+          echo "$DEST/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the Xcode project
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: Build the app and tests for the device SDK
+        shell: bash
+        run: |
+          set -o pipefail
+          set +e
+          xcodebuild build-for-testing -project Drift.xcodeproj -scheme Drift \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/test.log
+          status=${PIPESTATUS[0]}
+          if [[ $status -ne 0 ]]; then
+            grep -E "error:|BUILD FAILED" /tmp/test.log \
+              | head -20 \
+              | while IFS= read -r line; do echo "::error::$line"; done
+            {
+              echo "### Test build failed (exit $status)"
+              echo '```'
+              grep -E "error:|BUILD FAILED" /tmp/test.log | tail -40 || true
+              echo '...'
+              tail -60 /tmp/test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $status
