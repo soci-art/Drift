@@ -1,10 +1,14 @@
-name: Run unit tests
+name: Build tests (device SDK)
 
 on:
-  # Tests run on every push to the prerelease branch and on manual
-  # dispatch. A manual dispatch only becomes available once this file
-  # also exists on the default branch (a GitHub rule); the push trigger
-  # is the working route for this branch. Tests never publish anything.
+  # The app cannot build for the simulator: three vendored frameworks
+  # (IDevice, EMProxy-dynamic, AirliftFFI) ship device-only slices, so
+  # no simulator-hosted test can ever run for this app. What GitHub can
+  # verify is that the app plus the whole test bundle compile and link
+  # against the real device SDK — the same SDK the release build uses.
+  # Runs on every push to the prerelease branch and on manual dispatch
+  # (dispatch becomes available once this file also exists on the
+  # default branch, a GitHub rule). Publishes nothing.
   push:
     branches:
       - prerelease
@@ -15,7 +19,7 @@ permissions:
 
 jobs:
   test:
-    name: Run unit tests
+    name: Build tests (device SDK)
     runs-on: macos-latest
 
     steps:
@@ -73,29 +77,23 @@ jobs:
           xcodegen --version
           xcodegen generate
 
-      - name: Run unit tests
+      - name: Build the app and tests for the device SDK
         shell: bash
         run: |
           set -o pipefail
-          UDID="$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/{print $2; exit}')"
-          if [ -z "$UDID" ]; then
-            echo "::error::No iPhone simulator available on this runner"
-            exit 1
-          fi
-          echo "Testing on simulator $UDID"
           set +e
-          xcodebuild test -project Drift.xcodeproj -scheme Drift \
-            -destination "platform=iOS Simulator,id=$UDID" \
+          xcodebuild build-for-testing -project Drift.xcodeproj -scheme Drift \
+            -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/test.log
           status=${PIPESTATUS[0]}
           if [[ $status -ne 0 ]]; then
-            grep -E "error:|Test Case .* failed|TEST FAILED" /tmp/test.log \
+            grep -E "error:|BUILD FAILED" /tmp/test.log \
               | head -20 \
               | while IFS= read -r line; do echo "::error::$line"; done
             {
-              echo "### Tests failed (exit $status)"
+              echo "### Test build failed (exit $status)"
               echo '```'
-              grep -E "error:|Test Case .* failed|TEST FAILED|Test Suite .* failed" /tmp/test.log | tail -40 || true
+              grep -E "error:|BUILD FAILED" /tmp/test.log | tail -40 || true
               echo '...'
               tail -60 /tmp/test.log
               echo '```'
