@@ -156,7 +156,7 @@ settings:
     # transactional local installer with receipts, and the sealed
     # restore route. The CI release step reads MARKETING_VERSION, so the tag,
     # the release notes and the built IPA stay in step.
-    MARKETING_VERSION: "3.4.9"
+    MARKETING_VERSION: "3.5.0"
     # The app icon is an Icon Composer document (`Assets.xcassets/AppIcon.icon`),
     # not loose PNGs: it layers one glass image over an `automatic-gradient`
     # fill, and actool expands that into the light/dark/tintable renditions the
@@ -326,6 +326,30 @@ targets:
         PRODUCT_NAME: DriftShareExtension
         CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
 
+  # Minimal unit-test bundle (added 2026-12-03 with the Ponytail-review
+  # fixes, same on all three lines). The app's vendored frameworks ship
+  # device slices only, so the tests cannot run on a simulator; the
+  # GitHub workflow compiles them against the device SDK
+  # (build-for-testing) as a compile gate. Kept deliberately tiny:
+  # pure-logic checks for the raw-write fallback planner, version
+  # comparison and the state-frame CAML numbers.
+  DriftTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: DriftTests
+    dependencies:
+      - target: Drift
+    settings:
+      base:
+        # The project-wide base settings name every product "Drift";
+        # without its own name the test bundle emits a second
+        # Drift.swiftmodule and build-for-testing fails with duplicate
+        # outputs (first test runs, 2026-12-03). Same override pattern
+        # as the share extension above.
+        PRODUCT_NAME: DriftTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.sociart.drift.DriftTests
+
 schemes:
   Drift:
     build:
@@ -333,3 +357,7 @@ schemes:
         Drift: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - DriftTests
