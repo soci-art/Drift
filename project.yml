@@ -342,7 +342,12 @@ schemes:
   Drift:
     build:
       targets:
-        Drift: all
+        # Not `all`: with testing in the build action, build-for-testing
+        # builds Drift twice (build action + DriftTests' host dependency)
+        # and the duplicate Drift.swiftmodule outputs fail the build
+        # (first test run, 2026-12-03). The test action pulls the app in
+        # through the target dependency instead.
+        Drift: [running, profiling, analyzing, archiving]
     run:
       config: Debug
     test:
