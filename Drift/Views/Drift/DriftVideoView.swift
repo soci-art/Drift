@@ -34,11 +34,6 @@ struct DriftVideoView: View {
             : nil
     }
     @State private var showPicker = false
-    /// The two "turn a system effect on" confirmations (Grace,
-    /// 2026-11-28): flipping 景深 / 动态 on presents its sheet
-    /// first; the switch only lands on 打开.
-    @State private var confirmingDepthEffect = false
-    @State private var confirmingMotionEffect = false
     @ObservedObject private var library = DecodedVideoLibrary.shared
 
     private var identity: DeviceIdentity { identityMonitor.current }
@@ -48,18 +43,6 @@ struct DriftVideoView: View {
     private var canDecode: Bool {
         selection.video != nil && !session.running && !library.isDecoding
             && (selection.loop || selection.thumbnail != nil)
-    }
-
-    /// Turning a system effect ON goes through its explanation
-    /// sheet first (Grace, 2026-11-28): the binding refuses the
-    /// flip and presents the sheet; the switch lands only when
-    /// the sheet's 打开 runs. Turning off is immediate.
-    private var depthEffectBinding: Binding<Bool> {
-        Binding(get: { selection.depthEffect },
-                set: { newValue in
-                    if newValue { confirmingDepthEffect = true }
-                    else { selection.depthEffect = false }
-                })
     }
 
     /// 「跟随状态过渡同步」 implies a caml product, i.e. the loop shape:
@@ -76,17 +59,7 @@ struct DriftVideoView: View {
                     if newValue {
                         selection.loop = true
                         selection.reverse = false
-                        selection.depthEffect = false
-                        selection.motionEffect = false
                     }
-                })
-    }
-
-    private var motionEffectBinding: Binding<Bool> {
-        Binding(get: { selection.motionEffect },
-                set: { newValue in
-                    if newValue { confirmingMotionEffect = true }
-                    else { selection.motionEffect = false }
                 })
     }
 
@@ -425,44 +398,6 @@ struct DriftVideoView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .transition(.opacity)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Toggle("前景层", isOn: $selection.foreground)
-                Text("开着：视频盖到最前面，锁屏上的时钟会被视频挡住。关掉：时钟正常显示在视频上面。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Toggle("景深效果", isOn: depthEffectBinding)
-
-                Text("关着：画面照原样贴在锁屏上，和预览一致。开着：锁屏的时间能被画面里的主体挡住一部分，系统也会自己挪动、缩放画面，锁屏的样子可能和预览不完全一样。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(selection.stateSync)
-            .driftActionSheet(isPresented: $confirmingDepthEffect,
-                              title: "打开景深效果",
-                              message: "打开后，锁屏的时间可能会被画面里的主体挡住一部分，系统也会自己挪动、缩放画面，锁屏的样子可能和预览不完全一样。",
-                              actions: [DriftSheetAction("打开") { selection.depthEffect = true }])
-            VStack(alignment: .leading, spacing: 3) {
-                Toggle("动态效果", isOn: motionEffectBinding)
-
-                Text("关着：画面不动，和预览一致。开着：晃动手机时画面会跟着轻轻移位；为了移位不露边，系统会先把画面放大一点，锁屏的样子可能和预览不完全一样。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(selection.stateSync)
-            .driftActionSheet(isPresented: $confirmingMotionEffect,
-                              title: "打开动态效果",
-                              message: "打开后，晃动手机时锁屏画面会跟着轻轻移位；为了移位时不露边，系统会先把画面放大一点，锁屏的样子可能和预览不完全一样。",
-                              actions: [DriftSheetAction("打开") { selection.motionEffect = true }])
-            VStack(alignment: .leading, spacing: 3) {
-                Picker("帧计算", selection: $selection.calculationMode) {
-                    ForEach(PosterBoardCalculationMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(selection.stateSync)
-                Text("线性：帧与帧之间平滑衔接，动作连贯。独立：每帧停住再跳到下一帧，是一格一格的效果。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             NativeNote(selection.stateSync
                        ? "随解锁滑动最多 \(stateFrameLimit) 帧，按时间点取样；帧仍按画布像素存。"

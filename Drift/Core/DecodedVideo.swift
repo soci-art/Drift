@@ -24,15 +24,8 @@ struct DecodedVideoItem: Identifiable, Equatable {
     /// options means decoding again: the product embodies them.
     let loop: Bool
     let reverse: Bool
-    let foreground: Bool
-    let calculationMode: PosterBoardCalculationMode
     /// The canvas the decode used: portrait (3:4) or landscape (4:3).
     let orientation: VideoOrientation
-    /// The decode's depth / motion switches (Grace, 2026-11-28),
-    /// recorded like the other options so a listed product says
-    /// what it carries.
-    let depthEffect: Bool
-    let motionEffect: Bool
     /// The 「跟随状态过渡同步」 options the decode was made with
     /// (Grace, 2026-12-02); `stateFrames` is nil when the switch was off.
     let stateSync: Bool
@@ -69,10 +62,7 @@ struct DecodedVideoItem: Identifiable, Equatable {
             parts.append("状态同步")
             if let stateFrames { parts.append(stateFrames.summary) }
         } else if reverse { parts.append("倒放") }
-        if foreground { parts.append("前景层") }
         parts.append(orientation.title)
-        if depthEffect { parts.append("景深效果") }
-        if motionEffect { parts.append("动态效果") }
         return parts.joined(separator: " · ")
     }
 
@@ -90,10 +80,6 @@ struct DecodedVideoItem: Identifiable, Equatable {
         selection.preGeneratedVideoName = name
         selection.loop = loop
         selection.reverse = reverse
-        selection.foreground = foreground
-        selection.calculationMode = calculationMode
-        selection.depthEffect = depthEffect
-        selection.motionEffect = motionEffect
         selection.videoOrientation = orientation
         selection.stateSync = stateSync
         selection.stateFrames = stateFrames ?? PosterBoardStateFrames()
@@ -129,15 +115,9 @@ final class DecodedVideoLibrary: ObservableObject {
         var name: String
         var loop: Bool
         var reverse: Bool
-        var foreground: Bool
-        var calculationMode: String
         /// Optional on purpose: metas written before the orientation
         /// choice existed read as portrait.
         var orientation: String?
-        /// Same reasoning: metas written before the depth / motion
-        /// switches existed read as both off.
-        var depthEffect: Bool?
-        var motionEffect: Bool?
         /// Optional on purpose: metas written before state sync existed
         /// read as off.
         var stateSync: Bool?
@@ -173,11 +153,7 @@ final class DecodedVideoLibrary: ObservableObject {
                 name: meta.name,
                 loop: meta.loop,
                 reverse: meta.reverse,
-                foreground: meta.foreground,
-                calculationMode: PosterBoardCalculationMode(rawValue: meta.calculationMode) ?? .linear,
                 orientation: VideoOrientation(rawValue: meta.orientation ?? "") ?? .portrait,
-                depthEffect: meta.depthEffect ?? false,
-                motionEffect: meta.motionEffect ?? false,
                 stateSync: meta.stateSync ?? false,
                 stateFrames: meta.stateSync == true ? (meta.stateFrames ?? PosterBoardStateFrames()) : nil,
                 frameCount: meta.frameCount,
@@ -247,11 +223,7 @@ final class DecodedVideoLibrary: ObservableObject {
         let meta = Meta(name: name,
                         loop: selection.loop,
                         reverse: selection.reverse,
-                        foreground: selection.foreground,
-                        calculationMode: selection.calculationMode.rawValue,
                         orientation: selection.videoOrientation.rawValue,
-                        depthEffect: selection.depthEffect,
-                        motionEffect: selection.motionEffect,
                         stateSync: selection.stateSync,
                         stateFrames: selection.stateSync ? selection.stateFrames : nil,
                         frameCount: frameCount,
@@ -270,8 +242,7 @@ final class DecodedVideoLibrary: ObservableObject {
         // Diagnosis (2026-11-26): the kept product's framing state in
         // the same words as the decode-start line, so a flash of this
         // item later can be matched to the decode that made it.
-        AppLog.info("解码完成入库：\(name)，画布：\(selection.videoOrientation.title)"
-            + "，景深：\(meta.depthEffect == true ? "开" : "关")、动态：\(meta.motionEffect == true ? "开" : "关")")
+        AppLog.info("解码完成入库：\(name)，画布：\(selection.videoOrientation.title)")
     }
 
     /// Delete the chosen items and their products.
