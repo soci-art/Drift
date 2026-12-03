@@ -195,7 +195,14 @@ enum PosterBoardVideo {
             // Compare the product's actual document, not just its class name,
             // so an update does not make every old decoded video unflashable.
             let storedSizes = Self.productDocumentSizes(at: preGenerated)
-            if current.idiom == "ipad" && storedSizes.isEmpty {
+            // Live-photo products carry no canvas record by design:
+            // their still is the video's own full frame, sized by the
+            // layout rewrite at decode, so this gate must not judge
+            // them — on iPad it refused every freshly decoded
+            // live-photo product as an old build (iPad16,3 field
+            // case, 2026-12-03). The gate is for CAML products,
+            // whose index.xml carries the document record.
+            if current.idiom == "ipad" && storedSizes.isEmpty && selection.loop {
                 throw DriftError("这个已解码的视频没有画布记录，是旧版本成品；"
                     + "请重新解码成竖屏 3:4 或横屏 4:3 后再刷。")
             }
