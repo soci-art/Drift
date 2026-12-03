@@ -4,22 +4,6 @@ import ImageIO
 import UIKit
 import VideoToolbox
 
-/// How a video's frames are interpolated between keyframes
-/// (`CAKeyframeAnimation.calculationMode`) — the reference's two options.
-enum PosterBoardCalculationMode: String, CaseIterable, Identifiable {
-    case linear
-    case discrete
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .linear: String(localized: "Linear")
-        case .discrete: String(localized: "Discrete")
-        }
-    }
-}
-
 /// A composition decode that failed before any frame was consumed. Only this
 /// kind of failure may fall back to the slower per-frame generator; a failure
 /// after frames have been written would duplicate them.
@@ -112,17 +96,13 @@ struct PosterBoardVideoPlan {
     /// `loop_video`: CoreAnimation frame list (true) or a live photo (false).
     var loop = true
     var reverse = false
-    /// `use_foreground`: promote the floating layer to the background, which
-    /// hides the clock.
-    var foreground = false
-    var calculationMode: PosterBoardCalculationMode = .linear
-    /// The video page's depth / motion switches (Grace, 2026-11-28):
-    /// written into the loop descriptor's rendering configuration
-    /// at decode. The live-photo shape carries no such file, so —
-    /// like `reverse` and `foreground` — these only bite on the
-    /// looping shape.
-    var depthEffect = false
-    var motionEffect = false
+    /// Foreground promotion, the depth effect and the motion effect
+    /// are fixed OFF, and frame timing is fixed linear (Grace,
+    /// 2026-12-03): the page's switches and the frame-calculation
+    /// picker are deleted, and the write paths pin all of it — no
+    /// foreground move, both effects disabled in the rendering
+    /// configuration, `calculationMode: "linear"` in the frame
+    /// animation.
     /// The canvas the user picked on the video page. iPads only; iPhones
     /// keep their screen canvas.
     var orientation: VideoOrientation = .portrait
@@ -307,9 +287,7 @@ enum PosterBoardVideo {
     /// every one of those size declarations from the same metrics the caml uses.
     private static func writeVideoLoopSkeleton(into root: URL,
                                                metrics: PosterBoardScreenMetrics,
-                                               orientation: VideoOrientation,
-                                               depthEffect: Bool,
-                                               motionEffect: Bool) throws {
+                                               orientation: VideoOrientation) throws {
         let fm = FileManager.default
         let document = Self.videoDocument(for: metrics, orientation: orientation)
         let screenClass = document.screenClass
@@ -331,13 +309,13 @@ enum PosterBoardVideo {
             } else if relative.hasSuffix("/main.caml") {
                 newData = try rewriteRootCAML(data, metrics: unitMetrics)
             } else if relative == "versions/1/com.apple.posterkit.provider.instance.renderingConfiguration.plist" {
-                // The bundled copy allows both system effects. The
-                // page's switches decide instead (Grace, 2026-11-28):
-                // an effect that is off is written as disabled, so
-                // the system leaves the picture as decoded.
+                // The bundled copy allows both system effects; both
+                // are pinned disabled (Grace, 2026-12-03: the page's
+                // switches are deleted), so the system leaves the
+                // picture exactly as decoded.
                 newData = try PosterBoardConverter.renderingConfigurationData(
-                    depthEffectDisabled: !depthEffect,
-                    motionEffectsDisabled: !motionEffect)
+                    depthEffectDisabled: true,
+                    motionEffectsDisabled: true)
             } else if relative.hasSuffix("Wallpaper.plist") || relative.hasSuffix("userInfo") {
                 newData = try replaceScreenClass(in: data, with: screenClass)
             }
@@ -639,10 +617,7 @@ enum PosterBoardVideo {
             + "(the device's current orientation)")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
         try writeVideoLoopSkeleton(into: root, metrics: metrics,
-                                   orientation: plan.orientation,
-                                   depthEffect: plan.depthEffect,
-                                   motionEffect: plan.motionEffect)
-        log("  → 渲染配置：景深 \(plan.depthEffect ? "开" : "关")、动态 \(plan.motionEffect ? "开" : "关")")
+                                   orientation: plan.orientation)
 
         // The reference's path is fixed: the descriptor skeleton's own wallpaper
         // directory, whose `.ca` is what gets replaced.
@@ -650,28 +625,17 @@ enum PosterBoardVideo {
                                              orientation: plan.orientation).screenClass
         let wallpaper = root.appendingPathComponent(
             "versions/1/contents/9183.Custom-\(screenClass).wallpaper", conformingTo: .data)
-        let floating = wallpaper.appendingPathComponent(
-            "9183.Custom_Floating-\(screenClass).ca", conformingTo: .data)
         let background = wallpaper.appendingPathComponent(
             "9183.Custom_Background-\(screenClass).ca", conformingTo: .data)
 
-        let ca: URL
-        if plan.foreground {
-            // Retitle the floating layer to the background one: the wallpaper
-            // then covers the clock.
-            try? FileManager.default.removeItem(at: background)
-            try FileManager.default.moveItem(at: floating, to: background)
-            ca = background
-        } else {
-            ca = background
-        }
+        let ca = background
 
         log("  → video loop: decoding \(plan.name) into \(ca.lastPathComponent)")
         try await writeCAML(video: plan.video,
                             caDirectory: ca,
                             metrics: metrics,
                             orientation: plan.orientation,
-                            calculationMode: plan.calculationMode.rawValue,
+                            calculationMode: "linear",
                             reverse: plan.reverse,
                             log: log,
                             progress: progress)
@@ -696,28 +660,16 @@ enum PosterBoardVideo {
             + "(the device's current orientation)")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
         try writeVideoLoopSkeleton(into: root, metrics: metrics,
-                                   orientation: plan.orientation,
-                                   depthEffect: plan.depthEffect,
-                                   motionEffect: plan.motionEffect)
-        log("  → 渲染配置：景深 \(plan.depthEffect ? "开" : "关")、动态 \(plan.motionEffect ? "开" : "关")")
+                                   orientation: plan.orientation)
 
         let screenClass = Self.videoDocument(for: metrics,
                                              orientation: plan.orientation).screenClass
         let wallpaper = root.appendingPathComponent(
             "versions/1/contents/9183.Custom-\(screenClass).wallpaper", conformingTo: .data)
-        let floating = wallpaper.appendingPathComponent(
-            "9183.Custom_Floating-\(screenClass).ca", conformingTo: .data)
         let background = wallpaper.appendingPathComponent(
             "9183.Custom_Background-\(screenClass).ca", conformingTo: .data)
 
-        let ca: URL
-        if plan.foreground {
-            try? FileManager.default.removeItem(at: background)
-            try FileManager.default.moveItem(at: floating, to: background)
-            ca = background
-        } else {
-            ca = background
-        }
+        let ca = background
 
         log("  → state sync: decoding \(plan.name) into \(ca.lastPathComponent) "
             + "(\(plan.stateFrames.summary))")
