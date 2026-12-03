@@ -337,17 +337,21 @@ targets:
       - path: DriftTests
     dependencies:
       - target: Drift
+    settings:
+      base:
+        # The project-wide base settings name every product "Drift";
+        # without its own name the test bundle emits a second
+        # Drift.swiftmodule and build-for-testing fails with duplicate
+        # outputs (first test runs, 2026-12-03). Same override pattern
+        # as the share extension above.
+        PRODUCT_NAME: DriftTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.sociart.drift.DriftTests
 
 schemes:
   Drift:
     build:
       targets:
-        # Not `all`: with testing in the build action, build-for-testing
-        # builds Drift twice (build action + DriftTests' host dependency)
-        # and the duplicate Drift.swiftmodule outputs fail the build
-        # (first test run, 2026-12-03). The test action pulls the app in
-        # through the target dependency instead.
-        Drift: [running, profiling, analyzing, archiving]
+        Drift: all
     run:
       config: Debug
     test:
