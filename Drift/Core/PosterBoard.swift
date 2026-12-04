@@ -264,6 +264,11 @@ struct PosterBoardSelection {
     var stateSync = false
     var stateFrames = PosterBoardStateFrames()
 
+    /// The user's framing of the video inside the screen box
+    /// (video page, Grace, 2026-11-23; restored 2026-12-04 after
+    /// the canvas round removed it); nil keeps the centred cover.
+    var framing: PosterBoardFraming?
+
     /// A reset is a one-shot instruction, so it is deliberately **not** persisted: a
     /// "Full Reset" that survived a launch would be a loaded gun. Upstream holds it in
     /// memory for the same reason.
@@ -294,7 +299,8 @@ struct PosterBoardSelection {
                                     reverse: reverse,
                                     orientation: videoOrientation,
                                     stateSync: stateSync,
-                                    stateFrames: stateFrames)
+                                    stateFrames: stateFrames,
+                                    framing: framing)
     }
 
     /// The reference's own summary of what an apply will carry, for the log.

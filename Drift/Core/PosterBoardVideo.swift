@@ -86,6 +86,49 @@ struct PosterBoardStateFrames: Codable, Equatable {
     }
 }
 
+/// How the user framed the video inside the screen-shaped box on
+/// the video page (Grace, 2026-11-23): the box is the device screen,
+/// the video moves and zooms behind it, and what is inside the box
+/// is what the Lock Screen shows. Offsets are in document points
+/// (the screen's own points), measured from the centred cover
+/// position; `offsetY` is positive when the picture moves DOWN the
+/// screen, the way the user's finger moved it. Removed with the
+/// canvas round on 2026-12-01 and restored on 2026-12-04 by
+/// Grace's ruling; on iPad the box is the picked canvas (see
+/// `framingMetrics(for:)`), not the device screen.
+struct PosterBoardFraming: Equatable {
+    /// Multiplier over the cover scale: 1 fills the screen exactly,
+    /// larger zooms in. Never below 1 — the picture must always
+    /// cover the screen, with no empty edge inside the box.
+    var scale: Double = 1
+    var offsetX: Double = 0
+    var offsetY: Double = 0
+    /// The screen the box was measured against. Carried so a decode
+    /// that happens after the device rotated still writes the box's
+    /// ruler, not the current screen's. Older framings have nil and
+    /// fall back to the decode-time screen.
+    var document: PosterBoardScreenMetrics?
+
+    var isDefault: Bool { scale == 1 && offsetX == 0 && offsetY == 0 }
+
+    /// Move a framing onto another document ruler. A rotated device swaps
+    /// document width and height, so the offsets swap with them; the scale
+    /// is dimensionless and carries over unchanged. Anything else only
+    /// replaces the ruler (a resize within the same orientation).
+    func reoriented(to metrics: PosterBoardScreenMetrics) -> PosterBoardFraming {
+        var copy = self
+        if let old = document,
+           old.width == metrics.height, old.height == metrics.width,
+           old != metrics {
+            copy.offsetX = offsetY
+            copy.offsetY = offsetX
+        }
+        copy.document = metrics
+        return copy
+    }
+}
+
+
 /// A video wallpaper, as the page has assembled it.
 struct PosterBoardVideoPlan {
     /// The picked video, copied into the app's container.
@@ -114,6 +157,11 @@ struct PosterBoardVideoPlan {
     /// frames. Requires `loop` — the live-photo shape has no caml.
     var stateSync = false
     var stateFrames = PosterBoardStateFrames()
+    /// The user's framing from the video page's box, or nil for the
+    /// centred cover. The two caml shapes (loop and state sync)
+    /// carry geometry of ours to write it into; the live-photo
+    /// shape is laid out by the system and ignores it.
+    var framing: PosterBoardFraming?
 
     var name: String { video.lastPathComponent }
 }
@@ -256,14 +304,19 @@ enum PosterBoardVideo {
         // different screen halfway through.
         let metrics = await MainActor.run { Self.screenMetrics(log: log) }
         let stateLimit = await MainActor.run { Self.stateFrameLimitForCurrentScreen() }
+        let framingRuler = await MainActor.run {
+            Self.framingMetrics(for: plan.orientation)
+        }
         try await Task.detached(priority: .utility) {
             if plan.stateSync {
                 try await generateStateLoop(plan: plan, metrics: metrics,
+                                            framingMetrics: framingRuler,
                                             stateLimit: stateLimit,
                                             outputDirectory: outputDirectory, log: log,
                                             progress: progress)
             } else if plan.loop {
                 try await generateLoop(plan: plan, metrics: metrics,
+                                       framingMetrics: framingRuler,
                                        outputDirectory: outputDirectory, log: log,
                                        progress: progress)
             } else {
@@ -606,6 +659,7 @@ enum PosterBoardVideo {
     /// `create_video_loop_files`.
     private static func generateLoop(plan: PosterBoardVideoPlan,
                                      metrics capturedMetrics: PosterBoardScreenMetrics,
+                                     framingMetrics: PosterBoardScreenMetrics,
                                      outputDirectory: URL,
                                      log: @escaping @Sendable (String) -> Void,
                                      progress: (@Sendable (Double) -> Void)? = nil) async throws {
@@ -614,6 +668,10 @@ enum PosterBoardVideo {
         // rotation swaps its offsets with the document's width/height; a box
         // measured on the same orientation keeps them as they are.
         let metrics = capturedMetrics
+        var plan = plan
+        if let framing = plan.framing {
+            plan.framing = framing.reoriented(to: framingMetrics)
+        }
         log("  → document ruler: \(metrics.width)×\(metrics.height) "
             + "(the device's current orientation)")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
@@ -636,6 +694,8 @@ enum PosterBoardVideo {
                             caDirectory: ca,
                             metrics: metrics,
                             orientation: plan.orientation,
+                            framingMetrics: framingMetrics,
+                            framing: plan.framing,
                             calculationMode: "linear",
                             reverse: plan.reverse,
                             log: log,
@@ -652,11 +712,16 @@ enum PosterBoardVideo {
     /// ported: Grace, 2026-12-02).
     private static func generateStateLoop(plan: PosterBoardVideoPlan,
                                           metrics capturedMetrics: PosterBoardScreenMetrics,
+                                          framingMetrics: PosterBoardScreenMetrics,
                                           stateLimit: Int,
                                           outputDirectory: URL,
                                           log: @escaping @Sendable (String) -> Void,
                                           progress: (@Sendable (Double) -> Void)? = nil) async throws {
         let metrics = capturedMetrics
+        var plan = plan
+        if let framing = plan.framing {
+            plan.framing = framing.reoriented(to: framingMetrics)
+        }
         log("  → document ruler: \(metrics.width)×\(metrics.height) "
             + "(the device's current orientation)")
         let root = outputDirectory.appendingPathComponent("descriptor/VideoCAML", conformingTo: .data)
@@ -678,6 +743,8 @@ enum PosterBoardVideo {
                                  caDirectory: ca,
                                  metrics: metrics,
                                  orientation: plan.orientation,
+                                 framingMetrics: framingMetrics,
+                                 framing: plan.framing,
                                  stateLimit: stateLimit,
                                  frames: plan.stateFrames,
                                  log: log,
@@ -690,6 +757,8 @@ enum PosterBoardVideo {
                                        caDirectory: URL,
                                        metrics: PosterBoardScreenMetrics,
                                        orientation: VideoOrientation,
+                                       framingMetrics: PosterBoardScreenMetrics,
+                                       framing: PosterBoardFraming?,
                                        stateLimit: Int,
                                        frames: PosterBoardStateFrames,
                                        log: @escaping @Sendable (String) -> Void,
@@ -757,11 +826,17 @@ enum PosterBoardVideo {
             }
             let cover = max(Double(docWidth) / Double(frameWidth),
                             Double(docHeight) / Double(frameHeight))
-            layerScale = cover * Self.depthScale
+            layerScale = cover * Self.depthScale * (framing?.scale ?? 1)
             layerWidth = Double(frameWidth) * layerScale
             layerHeight = Double(frameHeight) * layerScale
-            layerCenterX = Double(docWidth) / 2
-            layerCenterY = Double(docHeight) / 2
+            layerCenterX = Double(docWidth) / 2 + (framing?.offsetX ?? 0)
+            layerCenterY = Double(docHeight) / 2 - (framing?.offsetY ?? 0)
+        }
+        if let framing, !framing.isDefault {
+            log("  → user framing: scale ×\(String(format: "%.3f", framing.scale))"
+                + (documentLayer ? " baked into frames" : " over cover")
+                + ", offset (\(String(format: "%.1f", framing.offsetX)), "
+                + "\(String(format: "%.1f", framing.offsetY))) points")
         }
 
         let assets = caDirectory.appendingPathComponent("assets", conformingTo: .data)
@@ -788,7 +863,9 @@ enum PosterBoardVideo {
             }
             let stored: CGImage?
             if documentLayer {
-                stored = Self.composed(image, width: docWidth, height: docHeight)
+                stored = Self.composed(image, width: docWidth, height: docHeight,
+                                       framing: framing,
+                                       screen: framing?.document ?? framingMetrics)
             } else {
                 stored = Self.scaled(image, toWidth: frameWidth,
                                      height: frameHeight) ?? image
@@ -914,6 +991,8 @@ enum PosterBoardVideo {
                                   caDirectory: URL,
                                   metrics: PosterBoardScreenMetrics,
                                   orientation: VideoOrientation,
+                                  framingMetrics: PosterBoardScreenMetrics,
+                                  framing: PosterBoardFraming?,
                                   calculationMode: String,
                                   reverse: Bool,
                                   log: @escaping @Sendable (String) -> Void,
@@ -1009,11 +1088,17 @@ enum PosterBoardVideo {
             }
             cover = max(Double(docWidth) / Double(frameWidth),
                         Double(docHeight) / Double(frameHeight))
-            layerScale = cover * Self.depthScale
+            layerScale = cover * Self.depthScale * (framing?.scale ?? 1)
             layerWidth = Double(frameWidth) * layerScale
             layerHeight = Double(frameHeight) * layerScale
-            layerCenterX = Double(docWidth) / 2
-            layerCenterY = Double(docHeight) / 2
+            layerCenterX = Double(docWidth) / 2 + (framing?.offsetX ?? 0)
+            layerCenterY = Double(docHeight) / 2 - (framing?.offsetY ?? 0)
+        }
+        if let framing, !framing.isDefault {
+            log("  → user framing: scale ×\(String(format: "%.3f", framing.scale))"
+                + (documentLayer ? " baked into frames" : " over cover")
+                + ", offset (\(String(format: "%.1f", framing.offsetX)), "
+                + "\(String(format: "%.1f", framing.offsetY))) points")
         }
         // The layer is published by name, and `index.xml` has to name the same
         // one — the reference passes the same `layer_name` to both writers.
@@ -1047,7 +1132,9 @@ enum PosterBoardVideo {
             // consumer, so the pixel cap above is applied here, once.
             let stored: CGImage?
             if documentLayer {
-                stored = Self.composed(frame, width: docWidth, height: docHeight)
+                stored = Self.composed(frame, width: docWidth, height: docHeight,
+                                       framing: framing,
+                                       screen: framing?.document ?? framingMetrics)
             } else {
                 stored = Self.scaled(frame, toWidth: frameWidth,
                                      height: frameHeight) ?? frame
@@ -1282,6 +1369,23 @@ enum PosterBoardVideo {
     /// The screen metrics every video document is built from.
     static func deviceScreenMetrics() -> PosterBoardScreenMetrics {
         screenMetrics { _ in }
+    }
+
+    /// The ruler the framing page uses, for the canvas the user
+    /// picked. iPads frame against the picked video canvas (the
+    /// portrait 1440×1920 canvas at @2x is 720×960 points, the
+    /// landscape 1920×1440 one 960×720), not the screen; iPhones
+    /// keep the screen. The decode bakes offsets against this same
+    /// ruler, so the box and the frames cannot drift apart.
+    static func framingMetrics(for orientation: VideoOrientation) -> PosterBoardScreenMetrics {
+        let screen = deviceScreenMetrics()
+        let document = videoDocument(for: screen, orientation: orientation)
+        guard document.pixels else { return screen }
+        let scale = max(1, screen.scale)
+        return PosterBoardScreenMetrics(
+            width: max(1, Int((Double(document.width) / Double(scale)).rounded())),
+            height: max(1, Int((Double(document.height) / Double(scale)).rounded())),
+            scale: scale, idiom: screen.idiom)
     }
 
     /// The display size after a video's rotation transform. The caml
@@ -1999,9 +2103,14 @@ enum PosterBoardVideo {
     /// Compose one display-oriented frame into the fixed iPad video canvas:
     /// cover scale, user zoom, and user offset are all baked into the JPEG.
     /// The caml layer then has no cover rect to be mistaken for the canvas.
-    private static func composed(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+    private static func composed(_ image: CGImage, width: Int, height: Int,
+                                 framing: PosterBoardFraming?,
+                                 screen: PosterBoardScreenMetrics) -> CGImage? {
         let cover = max(Double(width) / Double(image.width),
                         Double(height) / Double(image.height))
+        let scale = cover * max(1, framing?.scale ?? 1)
+        let offsetX = (framing?.offsetX ?? 0) / Double(max(1, screen.width)) * Double(width)
+        let offsetY = (framing?.offsetY ?? 0) / Double(max(1, screen.height)) * Double(height)
         let space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil, width: width, height: height,
@@ -2009,8 +2118,9 @@ enum PosterBoardVideo {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
         context.interpolationQuality = .high
-        context.translateBy(x: Double(width) / 2, y: Double(height) / 2)
-        context.scaleBy(x: cover, y: cover)
+        context.translateBy(x: Double(width) / 2 + offsetX,
+                            y: Double(height) / 2 - offsetY)
+        context.scaleBy(x: scale, y: scale)
         context.draw(image, in: CGRect(x: -Double(image.width) / 2,
                                        y: -Double(image.height) / 2,
                                        width: Double(image.width),
