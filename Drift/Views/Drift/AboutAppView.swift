@@ -81,8 +81,9 @@ struct AboutAppView: View {
         .padding(.top, 6)
     }
 
-    // Next-version batch (Grace, 2026-11-15): like the update page
-    // (#328), the About page shows the version only — no build number.
+    // The About page shows the same version form as everywhere
+    // else: "3.5.1(1)" (Grace, 2026-12-05; the 2026-11-15
+    // version-only note is superseded).
     private static var versionText: String { AppVersion.display }
 
     // MARK: - Author (#295)
