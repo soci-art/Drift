@@ -90,7 +90,13 @@ struct DriftVideoView: View {
                         if PosterBoardVideo.deviceScreenMetrics().idiom == "ipad" {
                             orientationCard
                         }
-                        framingCard
+                        // The framing card is iPhone-only (Grace,
+                        // 2026-12-05): iPads get neither the
+                        // adjustment nor the lock-screen preview —
+                        // they pick a canvas and decode as it stands.
+                        if PosterBoardVideo.deviceScreenMetrics().idiom != "ipad" {
+                            framingCard
+                        }
                         optionsCard
                         decodeCard
                         applyCard
@@ -366,11 +372,13 @@ struct DriftVideoView: View {
 
     /// The framing step (Grace, 2026-11-23; restored 2026-12-04
     /// after the canvas round removed it, placed before the
-    /// playback options by her ruling): after the pick, before
-    /// the decode — the decode is where the box's geometry is
-    /// written into the product, so the adjustment has to be
-    /// settled by then. The box bites on the two caml shapes;
-    /// the live-photo shape is laid out by the system.
+    /// playback options by her ruling; iPhone only — iPads carry
+    /// neither the adjustment nor the preview, Grace, 2026-12-05):
+    /// after the pick, before the decode — the decode is where
+    /// the box's geometry is written into the product, so the
+    /// adjustment has to be settled by then. The box bites on the
+    /// two caml shapes; the live-photo shape is laid out by the
+    /// system.
     private var framingCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("调整画面").font(.subheadline.weight(.semibold))
@@ -378,7 +386,7 @@ struct DriftVideoView: View {
                  ? "已调整：按你定的样子生成、刷入"
                  : "还没调整：现在是居中裁剪")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("框里就是刷上锁屏的样子：拖动移位置、双指缩放定裁剪，框外压暗的部分会被裁掉。iPad 按上面选的画布出框，iPhone 按本机屏幕出框。循环和随解锁滑动用得上这个框；非循环（实况照片式）的画面由系统自己铺满。")
+            Text("按本机屏幕出框，框里就是刷上锁屏的样子：拖动移位置、双指缩放定裁剪，框外压暗的部分会被裁掉。循环和随解锁滑动用得上这个框；非循环（实况照片式）的画面由系统自己铺满。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Button { adjustingFrame = true } label: {
