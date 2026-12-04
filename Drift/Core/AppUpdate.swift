@@ -41,9 +41,10 @@ final class AppUpdateChecker: ObservableObject {
         let assetSize: Int
         let directURL: URL
 
-        /// "3.0.9（构建 26）" when the build is known, else "3.0.9".
+        /// "3.5.1(2)" when the build is known, else "3.5.1"
+        /// (Grace, 2026-12-05: half-width parentheses, no 「构建」).
         var displayVersion: String {
-            if let build { return "\(version)（构建 \(build)）" }
+            if let build { return "\(version)(\(build))" }
             return version
         }
     }
@@ -94,11 +95,11 @@ final class AppUpdateChecker: ObservableObject {
     var currentVersion: String { AppVersion.marketing }
     var currentBuild: Int { AppVersion.buildNumber }
 
-    /// "3.0.9（构建 25）" — what the update page shows as 本机版本.
-    /// The current version as the update page shows it: version only,
-    /// no build number (#328, Grace 2026-11-14). Other surfaces keep
-    /// `AppVersion.display` with the build.
-    var currentDisplay: String { AppVersion.marketing }
+    /// What the update page shows as 本机版本: the same
+    /// `AppVersion.display` as everywhere else — version with the
+    /// build in half-width parentheses, "3.5.1(1)" (Grace,
+    /// 2026-12-05; supersedes the #328 version-only exception).
+    var currentDisplay: String { AppVersion.display }
 
     var updateAvailable: Bool {
         guard let latest else { return false }

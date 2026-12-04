@@ -22,8 +22,10 @@ enum AppVersion {
 
     static var buildNumber: Int { Int(build) ?? 0 }
 
-    /// "3.2.0（构建 51）" — the user-facing form.
-    static var display: String { "\(marketing)（构建 \(buildNumber)）" }
+    /// "3.5.1(1)" — the user-facing form (Grace, 2026-12-05:
+    /// the build rides right after the version in half-width
+    /// parentheses, with no 「构建」word).
+    static var display: String { "\(marketing)(\(buildNumber))" }
 
     /// "3.2.0 (51)" — the compact id form (announcement seen-keys).
     static var id: String { "\(marketing) (\(build))" }
