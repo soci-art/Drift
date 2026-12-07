@@ -198,14 +198,28 @@ enum HostManifests {
     /// protective failure -- there was nothing to filter because nothing was
     /// ever sent.
     ///
-    /// Schema and properties are libimobiledevice's, and the table is seeded
-    /// empty on purpose: this is the "nothing backed up previously" answer, so
-    /// the device sends the full set rather than a delta against a backup that
-    /// does not exist. A populated table here would be worse than an error --
-    /// the device would stream only the rows it finds and stop.
+    /// Schema and properties are libimobiledevice's, and the table starts empty
+    /// on purpose: that is the "nothing backed up previously" answer, so the
+    /// device plans the full set rather than a delta against a backup that does
+    /// not exist.
+    ///
+    /// 但那是**首次全量**才该有的回答。在设备自身做整机备份时，"全量"等于
+    /// 整机计划上传量——这台 256 GB、已用约 205 GiB 的机器上算出来 265.7 GB，
+    /// 比卷本身还大，`BackupAgent2` 在传第一个字节之前就以
+    /// `MBErrorDomain/105` 拒掉（判据是 planned + 128 MiB ≤ 主机上报的空闲量）。
+    /// 所以表里已经有行时，这里一行都不动：那些行是
+    /// `importIncrementalIfPresent` 导入的真清单，设备据此只规划差异。
     static func writeSQLiteManifest(deviceDir: URL, ios27: Bool) throws {
         guard ios27 else { return }
         let url = deviceDir.appendingPathComponent("Manifest.db")
+        // 增量：这里已经有一份**真 manifest**（用户导入的整机备份，或上一次
+        // 拉取留下并保住的），重建一张空表等于把设备打回全量：空表是
+        // "nothing backed up previously" 的回答，设备据此规划整机
+        // （iPhone 上 265.7 GB > 卷容量 → MBErrorDomain/105，见 AppPaths 里
+        // posterBoardIncrementalDir 的说明）。所以有行就不动它。
+        if let rows = Self.manifestRowCount(url), rows > 0 {
+            return
+        }
         try? FileManager.default.removeItem(at: url)
 
         var db: OpaquePointer?
@@ -266,6 +280,145 @@ enum HostManifests {
         var err: UnsafeMutablePointer<CChar>?
         sqlite3_exec(db, "VACUUM;", nil, nil, &err)
         sqlite3_free(err)
+    }
+
+    /// How many file rows a `Manifest.db` already carries, or `nil` when it is
+    /// missing, unreadable, or not the sqlite shape this app writes.
+    ///
+    /// Used as the one test for "this backup is an increment, not a first full
+    /// run": `Files` is the only table that carries the device's own inventory,
+    /// and a table that exists but is empty is exactly the state
+    /// `writeSQLiteManifest` produces on purpose.
+    static func manifestRowCount(_ url: URL) -> Int? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            sqlite3_close(db)
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM Files", -1, &statement, nil) == SQLITE_OK,
+              let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    /// True when `deviceDir` already holds a manifest with file rows — what a
+    /// previous run leaves behind, and what makes this run an increment.
+    static func hasIncrementalMetadata(deviceDir: URL) -> Bool {
+        (manifestRowCount(deviceDir.appendingPathComponent("Manifest.db")) ?? 0) > 0
+    }
+
+    /// Seed `deviceDir`'s three metadata files from the whole-device backup the
+    /// user dropped at `AppPaths.posterBoardIncrementalDir(udid:)`.
+    ///
+    /// This is the route that removes the space problem entirely instead of
+    /// talking the device past its own gate: with the real `Manifest.db` present,
+    /// `BackupAgent2` plans only the files that changed since that backup, and the
+    /// existing 35 GB is enough for the plan plus its 128 MiB headroom.
+    ///
+    /// `Manifest.plist` is copied too even though `ensure` will rewrite its
+    /// `Applications` entry — the rewritten one is built *from* the existing file,
+    /// so keeping it is what preserves the backup's keybag and version markers.
+    /// An encrypted backup's `Manifest.db` is AES-wrapped and this call cannot read
+    /// it; it is refused by name rather than copied into a run that would fail
+    /// deep inside the exchange.
+    ///
+    /// - Returns: `true` when the metadata was seeded and the run may go as an
+    ///   increment; `false` when there was nothing to import.
+    static func importIncrementalIfPresent(deviceDir: URL,
+                                           udid: String,
+                                           log: @Sendable (String) -> Void) throws -> Bool {
+        let fm = FileManager.default
+        let source = AppPaths.posterBoardIncrementalDir(udid: udid)
+        let sourceManifest = source.appendingPathComponent("Manifest.db")
+        guard fm.fileExists(atPath: sourceManifest.path) else { return false }
+        if let encrypted = isEncrypted(source.appendingPathComponent("Manifest.plist")), encrypted {
+            throw DriftRestoreError("导入的备份是加密的（Manifest.plist 里 IsEncrypted=true），"
+                + "它的 Manifest.db 是 AES 包着的，读不出文件清单，本次没有使用。"
+                + "请在电脑上做一次「不加密」的整机备份，再把 Manifest.db、Manifest.plist、"
+                + "Status.plist 三个文件放进 Drift 的同名目录后重试。")
+        }
+        guard let rows = manifestRowCount(sourceManifest), rows > 0 else {
+            log("PosterBoard: 导入的 Manifest.db 里没有文件行（\(sourceManifest.path)），"
+                + "等同于空清单，本次不使用它。")
+            return false
+        }
+        try fm.createDirectory(at: deviceDir, withIntermediateDirectories: true)
+        for name in ["Manifest.db", "Manifest.plist", "Status.plist"] {
+            let from = source.appendingPathComponent(name)
+            guard fm.fileExists(atPath: from.path) else { continue }
+            let to = deviceDir.appendingPathComponent(name)
+            if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
+            try fm.copyItem(at: from, to: to)
+        }
+        // 清单是设备自己那份，但 Status.plist 必须是「增量」标记：full 标记会
+        // 让设备忽略这份清单重新规划整机，导入就白做了。
+        try writeStatus(deviceDir: deviceDir, ios27: true, isFullBackup: false)
+        // 关键一步：把 PosterBoard 域的行移出清单。清单是「host 已经有什么」，
+        // 行还在＝设备认为这个域已经备份过、不会重传，我们就拿不到数据库；
+        // 行删掉＝它是清单里唯一缺的域，设备只规划它。
+        // 其余域的行全部留着，那才是"整机计划量 265.7 GB"变成
+        // "一个容器的大小"的原因。
+        let evicted = evictDomain(PosterBoard.domain,
+                                  from: deviceDir.appendingPathComponent("Manifest.db"))
+        log("PosterBoard: 已导入上一次整机备份的元数据（Manifest.db \(rows) 行），"
+            + "其中 PosterBoard 域 \(evicted) 行已移出清单等待重传；"
+            + "本次按增量备份规划，设备只传这个域。")
+        return true
+    }
+
+    /// Delete every `Files` row of one domain, so the next backup plans that
+    /// domain for transfer again.
+    ///
+    /// The device treats `Manifest.db` as an inventory of what the host already
+    /// holds: a row present means "do not send it". Deleting a domain's rows is
+    /// therefore how a scoped pull is expressed in this protocol — there is no
+    /// request field for "back up only this app", and the `Applications` entry in
+    /// `FactoryInfo` only decides whose container is *offered*, not what the
+    /// device plans to upload.
+    ///
+    /// - Returns: how many rows were removed (0 when the domain was absent).
+    @discardableResult
+    static func evictDomain(_ domain: String, from manifest: URL) -> Int {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(manifest.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              let db else {
+            sqlite3_close(db)
+            return 0
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "DELETE FROM Files WHERE domain = ?", -1, &statement, nil) == SQLITE_OK,
+              let statement else { return 0 }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, domain, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(statement) == SQLITE_DONE else { return 0 }
+        return Int(sqlite3_changes(db))
+    }
+
+    private static func isEncrypted(_ manifestPlist: URL) -> Bool? {
+        guard let data = try? Data(contentsOf: manifestPlist),
+              let object = try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: nil),
+              let plist = object as? [String: Any] else { return nil }
+        return plist["IsEncrypted"] as? Bool
+    }
+
+    private static func writeStatus(deviceDir: URL, ios27: Bool, isFullBackup: Bool) throws {
+        let status: [String: Any] = [
+            "BackupState": "new",
+            "Date": Date(),
+            "IsFullBackup": isFullBackup,
+            "Version": ios27 ? "3.3" : "2.4",
+            "SnapshotState": "finished",
+            "UUID": UUID().uuidString.uppercased(),
+        ]
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: status,
+                                                             format: .binary, options: 0) else { return }
+        try data.write(to: deviceDir.appendingPathComponent("Status.plist"))
     }
 
     /// Wipe `<backupRoot>/<udid>/` and re-seed the host-side manifests.
