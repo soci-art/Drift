@@ -756,13 +756,26 @@ private func mb2_get_free_disk_space(
             c.reportEvent("disk-space probe failed; reporting 0 bytes to MobileBackup2 rather than inventing free capacity")
         }
     case .boundedExperiment(let minimumFreeBytes, let maximumStoredBytes):
-        if let total = hostTotalDiskCapacity() {
-            bytes = total
-            c.reportEvent("LOW-SPACE EXPERIMENT: preflight reports volume total capacity \(total) bytes; actual free space is \(actualFree.map { String($0) } ?? "unavailable"); each write must preserve \(minimumFreeBytes) bytes and total stored payload is capped at \(maximumStoredBytes) bytes")
-        } else {
-            bytes = actualFree ?? 0
-            c.reportEvent("LOW-SPACE EXPERIMENT: total-capacity probe failed; falling back to actual free space, so this run may still receive MBErrorDomain/105")
-        }
+        // 设备 Gate 数的不是「本卷可用量」，而是它自己算的整场计划上传量：
+        //   required = planned + 128 MiB，required ≤ 我们报的数才放行。
+        // 计划量在开工前主机读不到，但差多少会从 DLMessagePurgeDiskSpace 的
+        // amount 反推（required = amount + reported − 2 GiB，见 patches/README.md）。
+        //
+        // 2026-12-07 三次实测：required 265 807 218 743 B ≈ 卷总容量 ×1.041，
+        // 而这里原来只报卷总容量，差 10.45 GB，三次全被 105 拒掉——不是手机
+        // 没空间，是报的数小。整机备份的计划量恒大于同机可用量（备份量 ≥ 已用
+        // 数据量，目标卷又在这台设备身上），所以「报真实可用量」这条路在移动端
+        // 永远差一个数量级。
+        //
+        // 因此报 total + 12.5%：盖住实测的 1.041 倍，又不至于报成一个让设备
+        // 按荒谬值做规划的数字（那会把空转时间拉长，且无法预测设备侧其余校验）。
+        // 放宽的只是「告诉设备多少」；真实写入仍由 authorizeWrite 按
+        // 「保留 minimumFreeBytes、总量封顶 maximumStoredBytes」逐块卡死，
+        // filter 没保留的 payload 在 Rust 侧 drain，一个字节都不落盘。
+        let total = hostTotalDiskCapacity() ?? 0
+        let floor = actualFree ?? 0
+        bytes = max(total + total / 8, floor)
+        c.reportEvent("LOW-SPACE EXPERIMENT: gate answer \(bytes) bytes = max(volume total \(total) ×1.125, real free \(floor)); real budget: preserve \(minimumFreeBytes) bytes, cap \(maximumStoredBytes) bytes")
     }
     c.reportDiskSpaceOnce(bytes)
     return bytes
