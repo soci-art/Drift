@@ -65,7 +65,30 @@ enum PosterBoardBackup {
                       onProgress: ((Double) -> Void)? = nil,
                       log: @escaping @Sendable (String) -> Void) async throws -> Result {
         let fm = FileManager.default
-        if fm.fileExists(atPath: backupRoot.path) {
+        try fm.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+        let deviceDir = AppPaths.deviceDir(backupRoot: backupRoot, udid: udid)
+
+        // 增量优先：先看用户有没有把上一次**整机备份**的元数据放进
+        // `AppPaths.posterBoardIncrementalDir`，再看上一次运行有没有留下
+        // 一份带行的 Manifest.db。
+        //
+        // 这一步是 105 的根治手段：设备按 host 的 Manifest.db 规划要传什么，
+        // 空表＝"从没备份过"＝整机计划量（这台 256 GB / 已用 205 GiB 的机器上
+        // 是 265.7 GB，比卷本身还大，BackupAgent2 必然拒）。有真清单时，
+        // 设备只规划清单里没有的那些文件——所以导入后还要把 PosterBoard 域的
+        // 行删掉，让它成为"唯一需要（重新）上传的那个域"。
+        _ = try HostManifests.importIncrementalIfPresent(deviceDir: deviceDir, udid: udid, log: log)
+        let incremental = HostManifests.hasIncrementalMetadata(deviceDir: deviceDir)
+        if incremental {
+            // 幂等：上一次运行留下的清单里可能还带着 PosterBoard 域的行
+            // （导入时删过一次，但清单被保住后又会重新出现）。不删就等于
+            // 告诉设备"这个域也已经备份过了"，它会一个字节都不传。
+            let evicted = HostManifests.evictDomain(
+                PosterBoard.domain, from: deviceDir.appendingPathComponent("Manifest.db"))
+            log("PosterBoard: 走增量备份——Manifest.db 已有清单"
+                + (evicted > 0 ? "，PosterBoard 域 \(evicted) 行已移出等待重传" : "")
+                + "，设备只规划这个域")
+        } else if fm.fileExists(atPath: backupRoot.path) {
             do {
                 try fm.removeItem(at: backupRoot)
             } catch {
@@ -77,11 +100,19 @@ enum PosterBoardBackup {
         var keepBackupRoot = false
         defer {
             if !keepBackupRoot, fm.fileExists(atPath: backupRoot.path) {
-                do {
-                    try fm.removeItem(at: backupRoot)
-                    log("PosterBoard: removed incomplete backup directory after failed fetch")
-                } catch {
-                    log("PosterBoard: could not remove incomplete backup directory: \(error)")
+                // 增量清单必须留着：它是"下次不必再导入、也不必再规划整机"的
+                // 唯一凭据，payload 能重下、清单重建不出来。所以失败时只清
+                // payload，把三件套（和 Snapshot 索引）原地留住。
+                if incremental {
+                    Self.prunePayloads(keepingMetadata: deviceDir)
+                    log("PosterBoard: 本次拉取失败，已清掉半截 payload 并保留增量清单，下次可直接复用")
+                } else {
+                    do {
+                        try fm.removeItem(at: backupRoot)
+                        log("PosterBoard: removed incomplete backup directory after failed fetch")
+                    } catch {
+                        log("PosterBoard: could not remove incomplete backup directory: \(error)")
+                    }
                 }
             }
         }
@@ -90,7 +121,26 @@ enum PosterBoardBackup {
               isDirectory.boolValue else {
             throw DriftRestoreError("备份拉取目录未能正确创建，本次已停止。")
         }
-        let deviceDir = AppPaths.deviceDir(backupRoot: backupRoot, udid: udid)
+
+        // 0. AFC 直读：不经过 mobilebackup2 也能拿到同一个数据库。
+        //
+        //    `preserveExisting == false` 时它接管整次拉取——这条路没有"整场
+        //    规划量"这个概念，105 从定义上不出现。
+        //    `preserveExisting == true`（恢复刷走这条）需要整棵容器树来对齐
+        //    写回，AFC 只读数据库不够，所以只探一次并把结果写进日志：那是
+        //    "house_arrest 到底肯不肯 vend 这个系统 daemon"的答案，一次连接
+        //    的代价，不改任何行为。
+        if preserveExisting {
+            _ = await PosterBoardAfc.probe(log: log)
+        } else {
+            do {
+                let direct = try await fetchFromAfc(udid: udid, log: log)
+                keepBackupRoot = true
+                return direct
+            } catch {
+                log("PosterBoard: AFC 直读没有成（\(error)），回落到备份通道。")
+            }
+        }
 
         // 1. The app record the device itself gave us. Forwarded, not composed:
         //    the entry's shape is the device's contract, and the reference's own
@@ -117,14 +167,19 @@ enum PosterBoardBackup {
         }
 
         // 2. Host-side metadata. `isFullBackup: true` is the same marker the
-        //    protective pull uses and for the same reason: a sparse marker asks
-        //    the device to send whatever the manifest lists, which is nothing.
+        //    protective pull uses and for the same reason: an empty manifest asks
+        //    the device to send whatever it plans, and a sparse marker over an
+        //    empty table is what makes that plan "the whole device".
+        //
+        //    In incremental mode the marker has to be `false`: it is the only
+        //    thing that tells the device to trust the manifest we just seeded
+        //    instead of planning a full backup over it.
         // `ios27` goes to both halves. It is one fork, and the two files it
         // decides are read as a pair by the device: give `ensure` the 3.3/10.0
         // metadata while the manifest is the legacy shape and the run is
         // incoherent before it starts.
         try HostManifests.ensure(deviceDir: deviceDir, udid: udid, ios27: ios27,
-                                 isFullBackup: true,
+                                 isFullBackup: !incremental,
                                  applications: [PosterBoard.bundleID: entry])
         try HostManifests.writeSQLiteManifest(deviceDir: deviceDir, ios27: ios27)
 
@@ -346,6 +401,55 @@ enum PosterBoardBackup {
     }
 
     // MARK: - Extraction
+
+    /// 删掉一个 device 目录里除备份元数据之外的全部内容。
+    ///
+    /// 只服务"增量清单要留住"的那条失败路径：payload 是这次没下完的半截，
+    /// 留着只占空间；而 `Info.plist` / `Manifest.plist` / `Manifest.db*` /
+    /// `Status.plist` 是下次运行还能不能免掉整机规划的全部依据——那几件东西
+    /// 重建不出来，丢了就得回电脑重新做一次整机备份。
+    private static func prunePayloads(keepingMetadata deviceDir: URL) {
+        let fm = FileManager.default
+        let keep: Set<String> = ["Info.plist", "Manifest.plist", "Manifest.db",
+                                 "Manifest.db-shm", "Manifest.db-wal", "Status.plist", "Snapshot"]
+        let items = (try? fm.contentsOfDirectory(at: deviceDir,
+                                                 includingPropertiesForKeys: nil)) ?? []
+        for item in items where !keep.contains(item.lastPathComponent) {
+            try? fm.removeItem(at: item)
+        }
+    }
+
+    /// 用 AFC 直读的数据库走与备份通道**同一套**合并与校验，产出同样的
+    /// `Result`。它没有备份树，所以 `preservedPayloads` 与 `snapshotDirectory`
+    /// 只能是空——这也是它只接 `preserveExisting == false` 的原因：
+    /// 那条路径本来就不要整棵树。
+    private static func fetchFromAfc(
+        udid: String,
+        log: @escaping @Sendable (String) -> Void
+    ) async throws -> Result {
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory
+            .appendingPathComponent("posterboard-afc-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: work) }
+        let fetched = try await PosterBoardAfc.fetchDatabase(into: work, log: log)
+        let destination = cachedDatabase(udid: udid)
+        let consolidated = try consolidate(main: fetched.main, wal: fetched.wal,
+                                           destination: destination, log: log)
+        if let complaint = PosterBoardStore.diagnose(consolidated, strict: false) {
+            log("PosterBoard: AFC 读到的数据库没有通过校验 — \(complaint)。")
+            throw DriftRestoreError("AFC 读到的 PosterBoard 数据库没有通过校验（\(complaint)）。")
+        }
+        log("PosterBoard: AFC 直读成功 — 第 \(fetched.structureVersion) 代，"
+            + ByteCountFormatter.string(fromByteCount: fileSize(consolidated), countStyle: .file)
+            + "，本次未进入备份通道（不产生整场规划量，也就没有 105）")
+        return Result(database: consolidated,
+                      structureVersion: fetched.structureVersion,
+                      locatedBy: "house_arrest /\(PosterBoardAfc.applicationSupport)/"
+                          + "\(PosterBoard.storeDirectoryName)/\(fetched.structureVersion)",
+                      preservedPayloads: [],
+                      snapshotDirectory: nil,
+                      deviceRefusal: nil)
+    }
 
     private struct Extracted {
         let main: URL
