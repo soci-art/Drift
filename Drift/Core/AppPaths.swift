@@ -71,6 +71,26 @@ enum AppPaths {
             .appendingPathComponent(udid, conformingTo: .data)
     }
 
+    /// `<Documents>/PosterBoard/Incremental/<udid>/` — where the backup metadata
+    /// of a **previous whole-device backup** is dropped so a PosterBoard fetch
+    /// can run as an increment instead of a full backup.
+    ///
+    /// Why this exists at all: the device plans a backup from what the host's
+    /// `Manifest.db` says it already holds. An empty table means "nothing was
+    /// ever backed up", so the device plans the whole device — on a 256 GB iPhone
+    /// holding ~205 GiB, that plan (265.7 GB) is larger than the volume the backup
+    /// is written to, and `BackupAgent2` refuses with `MBErrorDomain/105` before
+    /// a single byte moves. No amount of freeing space fixes that, because the
+    /// two numbers are the same volume. Given the real manifest, the device plans
+    /// only the difference and the same 35 GB is plenty.
+    ///
+    /// Read-only input: `PosterBoardBackup` copies the three files into its own
+    /// scratch tree, so what the user dropped here survives a failed run.
+    static func posterBoardIncrementalDir(udid: String) -> URL {
+        URL.documents.appendingPathComponent("PosterBoard/Incremental", conformingTo: .data)
+            .appendingPathComponent(udid, conformingTo: .data)
+    }
+
     /// `<Documents>/PosterBoardFetch/` — the scratch root of a PosterBoard
     /// database fetch.
     ///
