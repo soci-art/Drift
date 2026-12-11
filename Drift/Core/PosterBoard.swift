@@ -1306,6 +1306,29 @@ struct PosterStoreVerification {
     /// may be claimed, never fails a write that already landed.
     let registered: Set<String>? = nil
 
+    /// Memberwise init, written out by hand: a stored property with a
+    /// default value is NOT a parameter of the synthesised memberwise
+    /// initialiser (verified 2026-12-12 under Swift 6.2 — even
+    /// `struct S { let a: Int; let b: String = "x" }` rejects
+    /// `S(a: 1, b: "y")` with "extra argument 'b' in call", which is
+    /// exactly how test #10 failed). `registered` keeps its `nil`
+    /// default here, so the other five call sites stay six-argument.
+    init(structureVersion: Int,
+         structureVersionSource: String,
+         providersSeen: Set<String>,
+         expected: Set<String>,
+         confirmed: Set<String>,
+         enumeratedAfter: Bool,
+         registered: Set<String>? = nil) {
+        self.structureVersion = structureVersion
+        self.structureVersionSource = structureVersionSource
+        self.providersSeen = providersSeen
+        self.expected = expected
+        self.confirmed = confirmed
+        self.enumeratedAfter = enumeratedAfter
+        self.registered = registered
+    }
+
     var allConfirmed: Bool {
         enumeratedAfter && !expected.isEmpty && confirmed == expected
     }
