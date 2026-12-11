@@ -21,10 +21,6 @@ enum KernelDirectBackups {
         var freedBytes: Int64 { max(0, before.bytes - after.bytes) }
     }
 
-    /// How many newest copies survive a prune. A run also adds one, so after a
-    /// prune the store holds at most `keepCount` old copies plus this run's.
-    static let keepCount = 3
-
     /// `Documents/PosterBoard/KernelDirectDatabaseBackups` — the same path the
     /// writer passed as `backupRoot` before this type existed.
     static var root: URL {
@@ -58,26 +54,6 @@ enum KernelDirectBackups {
             bytes += size(of: directory)
         }
         return Presence(copies: directories.count, bytes: bytes)
-    }
-
-    /// Remove all but the newest `keep` copies. Returns how many were removed.
-    /// Failures are ignored on purpose: a backup that cannot be deleted must
-    /// never block the write that follows.
-    @discardableResult
-    static func prune(keep: Int = keepCount) -> Int {
-        let directories = directories()
-        let limit = max(0, keep)
-        guard directories.count > limit else { return 0 }
-        var removed = 0
-        for directory in directories.dropFirst(limit) {
-            do {
-                try FileManager.default.removeItem(at: directory)
-                removed += 1
-            } catch {
-                continue
-            }
-        }
-        return removed
     }
 
     /// Delete every retained copy and report what was there before and after.

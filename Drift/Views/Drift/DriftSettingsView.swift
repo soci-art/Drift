@@ -179,7 +179,7 @@ struct DriftSettingsView: View {
                               actions: [DriftSheetAction("知道了") {}])
             .driftActionSheet(isPresented: $confirmClearKernelBackups, title: "清理内核数据库备份？",
                               message: kernelBackupPresence.map {
-                                "将删除当前 \(KernelDirectBackups.format($0.bytes)) 的内核直刷数据库备份（\($0.copies) 份）。这些是每次内核写库前留的数据库副本，用来在写坏时回滚；清理后这些旧副本就没了。每次内核刷会自动只保留最近 \(KernelDirectBackups.keepCount) 份。"
+                                "将删除当前 \(KernelDirectBackups.format($0.bytes)) 的内核直刷数据库备份（\($0.copies) 份）。这些是此前内核写库时留的数据库副本，用来在写坏时回滚；现在内核直刷不再写库，不会再产生新的备份。清理后这些旧副本就没了。"
                               },
                               actions: [
                                 DriftSheetAction("清理", destructive: true) {
@@ -620,7 +620,7 @@ struct DriftSettingsView: View {
                 }
                 .disabled(kernelBackupsClearing || session.running)
             }
-            Text("内核直刷每次写库前会把设备现有数据库（含 -wal / -shm）复制一份，写坏了可以回滚。每次内核刷会自动只保留最近 \(KernelDirectBackups.keepCount) 份；这里可以清掉更早的或全部。只删这份备份，不动壁纸商店、回执和刷入记录。")
+            Text("此前内核直刷每次写库前会把设备现有数据库（含 -wal / -shm）复制一份，写坏了可以回滚；现在内核直刷不再写库，不会再产生新的备份。这里可以清掉留存的旧副本。只删这份备份，不动壁纸商店、回执和刷入记录。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task {

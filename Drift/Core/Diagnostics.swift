@@ -267,7 +267,8 @@ enum LogPackage {
             }
         }
         // 内核数据库备份：`Documents/PosterBoard/KernelDirectDatabaseBackups`
-        // 里最多 keepCount 份（每份 sqlite＋wal＋shm，约 290 KB）。这是内核直刷
+        // 里是此前每次写库留的副本、最多 3 份（每份 sqlite＋wal＋shm，约 290 KB）。
+        // 现在内核直刷不再写库，不会再产生新的备份。这是内核直刷
         // 唯一留下的商店原样副本，卸载 App 就没了，而它过去既不在「打包分享」里、
         // 也只能靠「文件」App 翻容器才拿得到。记录包里带上它，用户点一次就能交出来。
         var backupFiles = 0
