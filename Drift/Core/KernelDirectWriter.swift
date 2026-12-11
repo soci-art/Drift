@@ -20,19 +20,6 @@ enum KernelDirectWriter {
         let systemImportOnly: Bool
     }
 
-    /// The database committed and the descriptor folders are on disk, but the
-    /// delayed recheck could not confirm them. This is deliberately distinct
-    /// from "the write failed": the caller must still journal what actually
-    /// landed, otherwise the store holds an invisible copy that the next run
-    /// will duplicate. `confirmed` is the subset present in both the database
-    /// and the store at recheck time.
-    struct PartialWriteFailure: LocalizedError {
-        let message: String
-        let placed: [Placed]
-        let confirmed: Set<String>
-        var errorDescription: String? { message }
-    }
-
     private struct Source {
         let name: String
         let url: URL
@@ -382,10 +369,9 @@ enum KernelDirectWriter {
 
         var placed: [Placed] = []
         var completed = 0
-        var lastPublishedAt = Date.distantPast
         func publishPending() throws {
             for item in pending {
-                lastPublishedAt = try publish(item, log: log)
+                _ = try publish(item, log: log)
                 placed.append(Placed(
                     extensionID: item.extensionID,
                     folderName: item.folderName,
@@ -444,9 +430,9 @@ enum KernelDirectWriter {
                            systemImportOnly: true)
         }
 
-        // A kernel registration only adds the wallpaper to the picker. It must
-        // never change the user's currently selected wallpaper.
-        // 原样写条目没有可登记的身份，不进数据库事务；文件照常发布。
+        // 折中（Grace 2026-12-12）：内核直刷不再写数据库行，只发布文件，
+        // 登记交给 PosterBoard 自行扫描；读行核验保留，写后复查登记是否出现。
+        // 原样写条目没有可登记的身份，本来就不进登记；这里同样只按盘上目录算。
         let registrationItems = pending.filter { !rawKeys.contains($0.key) }.map {
             PosterBoardConfigItem(
                 uuid: $0.folderName,
@@ -495,45 +481,31 @@ enum KernelDirectWriter {
                            systemImportOnly: true)
         }
 
-        let registration: PosterBoardStore.InPlaceRegistration
         do {
-            registration = try PosterBoardStore.registerInPlace(
-                database: databaseURL,
-                items: registrationItems,
-                backupRoot: PosterBoard.workDirectory.deletingLastPathComponent()
-                    .appendingPathComponent("KernelDirectDatabaseBackups", isDirectory: true),
-                installFiles: {
-                    try publishPending()
-                    return lastPublishedAt
-                },
-                log: { log("[内核数据库] " + $0) }
-            )
+            try publishPending()
         } catch {
-            log("[内核写入] 文件发布/数据库事务失败：\(error.localizedDescription)")
+            log("[内核写入] 文件发布失败：\(error.localizedDescription)")
             rollBackPublished()
             throw error
         }
 
-        log("[内核数据库] 原始数据库备份：\(registration.backupDirectory)")
-        let pruned = KernelDirectBackups.prune()
-        if pruned > 0 {
-            log("[内核数据库] 旧备份清理：移除 \(pruned) 份，保留最近 \(KernelDirectBackups.keepCount) 份")
+        let expected = Set(pending.map(\.key))
+        var directoriesPresent: Set<String> = []
+        for item in pending {
+            if let stats = try? treeStats(item.destination), stats.files > 0 {
+                directoriesPresent.insert(item.key)
+            }
         }
+        let missingDirectories = expected.subtracting(directoriesPresent)
 
-        log("[内核数据库] COMMIT 后完整性：\(registration.integrityCheck)")
-        log("[内核数据库] COMMIT 后立即行核验：\(registration.registeredKeys.count)/\(registrationItems.count)")
-        if registration.integrityCheck != "ok" {
-            throw PartialWriteFailure(
-                message: "SQLite 已提交，但 integrity_check 异常：\(registration.integrityCheck)。"
-                    + "已保留文件与数据库现场，请勿重复刷入。",
-                placed: placed,
-                confirmed: Set(pending.map(\.key)))
-        }
-
-        log("[内核写入] 文件发布和数据库提交完成，等待 5 秒确认系统没有回滚…")
+        // 给系统一点时间自行扫描登记，再读行复查。行没出现不是写入失败——
+        // 文件已经落盘；登记由上滑关闭 PosterBoard 后的重读完成，管理页对账
+        // 与下次防重复刷还会再读行确认。读不到库只降级，不让一次核验失败
+        // 推翻已经落盘的写入。
+        log("[内核写入] 文件发布完成，等待 5 秒确认系统自行登记…")
         Thread.sleep(forTimeInterval: 5.0)
 
-        let registered: Set<String>
+        let registered: Set<String>?
         do {
             registered = try PosterBoardStore.verifyRegisteredItems(
                 database: databaseURL,
@@ -541,54 +513,49 @@ enum KernelDirectWriter {
                 log: { log("[内核数据库] " + $0) }
             )
         } catch {
-            log("[② 数据库事务/延迟复查失败] \(error.localizedDescription)")
-            throw DriftError("② 数据库登记无法持续确认：\(error.localizedDescription)")
+            log("[内核数据库] 延迟行复查读不到数据库：\(error.localizedDescription)，只按目录核验认账")
+            registered = nil
         }
 
-        var directoriesPresent: Set<String> = []
-        for item in pending {
-            if let stats = try? treeStats(item.destination), stats.files > 0 {
-                directoriesPresent.insert(item.key)
-            }
-        }
-
-        let expected = Set(pending.map(\.key))
         // 原样写没有数据库行，登记复查只针对正常描述符；原样写按盘上目录算。
         let expectedRegistered = Set(registrationItems.map { "\($0.extensionID)/\($0.uuid)" })
-        let missingRegistration = expectedRegistered.subtracting(registered)
-        let missingDirectories = expected.subtracting(directoriesPresent)
-
-        for key in missingRegistration.sorted() {
-            if missingDirectories.contains(key) {
-                log("[① 文件被系统清除且登记未确认] \(key)")
-            } else {
-                log("[② 数据库行未持续存在] \(key)")
+        if let registered {
+            let missingRegistration = expectedRegistered.subtracting(registered)
+            for key in missingRegistration.sorted() {
+                if missingDirectories.contains(key) {
+                    log("[① 文件被系统清除且登记未确认] \(key)")
+                } else {
+                    log("[② 数据库行未出现] \(key)")
+                }
             }
-        }
-        for key in missingDirectories.subtracting(missingRegistration).sorted() {
-            log("[③ 数据库登记仍在、描述符目录已消失] \(key)")
-        }
-
-        guard missingRegistration.isEmpty, missingDirectories.isEmpty else {
-            throw PartialWriteFailure(
-                message: "5 秒延迟复查未通过：数据库登记 \(registered.count)/\(expected.count)，"
-                    + "描述符目录 \(directoriesPresent.count)/\(expected.count)。"
-                    + "请查看日志中的 ①/②/③ 分类；本次没有报告刷入成功。",
-                placed: placed,
-                confirmed: registered.intersection(directoriesPresent))
+            for key in missingDirectories.subtracting(missingRegistration).sorted() {
+                log("[③ 数据库登记仍在、描述符目录已消失] \(key)")
+            }
+            if missingRegistration.isEmpty {
+                log("[④ 文件与登记均已确认] 若系统壁纸列表仍不显示，再检查 descriptor/WallpaperKit 内容兼容。")
+            } else {
+                log("[④ 登记待确认] 文件已写入，系统登记 \(registered.count)/\(expectedRegistered.count)；上滑关闭 PosterBoard 让它重读后会登记，管理页对账也可复查。")
+            }
+        } else {
+            log("[④ 登记待确认] 文件已写入，行复查未跑通；上滑关闭 PosterBoard 让它重读后会登记，管理页对账也可复查。")
         }
 
-        log("[④ 文件与登记均持续存在] 若系统壁纸列表仍不显示，再检查 descriptor/WallpaperKit 内容兼容。")
-        PosterBoardRawWrite.logRecheck(rawKeys: rawKeys, confirmed: registered, log: log)
+        guard missingDirectories.isEmpty else {
+            rollBackPublished()
+            throw DriftError("内核直刷发布后目录核验未通过："
+                + missingDirectories.sorted().joined(separator: "、"))
+        }
+        PosterBoardRawWrite.logRecheck(rawKeys: rawKeys, confirmed: directoriesPresent, log: log)
 
         let providers = Set(placed.map(\.extensionID))
         let verification = PosterStoreVerification(
             structureVersion: generation,
-            structureVersionSource: "内核直刷：实际 provider 选取代际；SQLite 原位事务登记；5 秒后目录与数据库行复查",
+            structureVersionSource: "内核直刷：实际 provider 选取代际；仅发布文件，未写 SQLite 登记；5 秒后目录与数据库行复查",
             providersSeen: providers,
             expected: expected,
-            confirmed: expected,
-            enumeratedAfter: true
+            confirmed: directoriesPresent,
+            enumeratedAfter: true,
+            registered: registered
         )
         progress(100)
         return Outcome(

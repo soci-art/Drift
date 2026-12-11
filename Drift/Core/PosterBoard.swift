@@ -1299,6 +1299,12 @@ struct PosterStoreVerification {
     let confirmed: Set<String>
     /// Whether the post-write enumeration ran at all.
     let enumeratedAfter: Bool
+    /// The subset of `expected` the post-write database-row read found
+    /// registered, when that read ran (`nil` = it did not run: every channel
+    /// except the kernel writer's file-only path). A row read that failed
+    /// outright also lands here as `nil` — it only lowers the grade of what
+    /// may be claimed, never fails a write that already landed.
+    let registered: Set<String>? = nil
 
     var allConfirmed: Bool {
         enumeratedAfter && !expected.isEmpty && confirmed == expected
@@ -1306,6 +1312,15 @@ struct PosterStoreVerification {
 
     /// One line for the run outcome and the history record.
     var summary: String {
+        if let registered {
+            if allConfirmed && registered == expected {
+                return "已核验：在册 \(confirmed.count)/\(expected.count)；系统登记 \(registered.count)/\(expected.count)"
+            }
+            if enumeratedAfter {
+                return "已写入、未确认显示：在册 \(confirmed.count)/\(expected.count)；系统登记 \(registered.count)/\(expected.count)"
+            }
+            return "已写入、未确认显示：写后枚举不可用"
+        }
         if allConfirmed {
             return "已核验：在册 \(confirmed.count)/\(expected.count)"
         }
