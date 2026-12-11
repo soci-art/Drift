@@ -1304,7 +1304,11 @@ struct PosterStoreVerification {
     /// except the kernel writer's file-only path). A row read that failed
     /// outright also lands here as `nil` — it only lowers the grade of what
     /// may be claimed, never fails a write that already landed.
-    let registered: Set<String>? = nil
+    /// (No default here: a `let` with a default value may not also be
+    /// assigned in `init` — Xcode's compiler rejects it as "may only be
+    /// initialized once". The `nil` default lives on the `init`
+    /// parameter instead, so the six-argument call sites are unaffected.)
+    let registered: Set<String>?
 
     /// Memberwise init, written out by hand: a stored property with a
     /// default value is NOT a parameter of the synthesised memberwise
