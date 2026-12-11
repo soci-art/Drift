@@ -760,6 +760,10 @@ final class DriftSession: ObservableObject {
         // old check skipped the pack forever while the wallpaper never
         // appeared. Require the row too, except on iOS 17.0 where this route
         // deliberately publishes descriptors without writing rows.
+        // 折中（Grace 2026-12-12）之后内核全线都不写行，行只由系统重读后产生：
+        // 同一包在上滑关闭 PosterBoard 之前重刷，文件夹在、行还没到，这道门
+        // 会放行，第二份就发出来了。窗口很窄（提示每次都让用户上滑），
+        // 撞上时管理页删掉多余那份即可。
         let systemImportOnly = KernelDirectWriter.usesSystemImportOnly(
             deviceVersion: WorseQueryEscape.processVersion)
         var rowsByGeneration: [Int: Set<String>] = [:]
@@ -847,7 +851,7 @@ final class DriftSession: ObservableObject {
                                 if line.contains("等待 5 秒确认") {
                                     Task { @MainActor in
                                         DriftSession.shared.flashStage =
-                                            "正在等待系统确认写入，大约 5 秒"
+                                            "正在等待系统登记，大约 5 秒"
                                     }
                                 }
                             },
@@ -924,27 +928,6 @@ final class DriftSession: ObservableObject {
         } catch {
             if let generatedVideoDirectory {
                 try? FileManager.default.removeItem(at: generatedVideoDirectory)
-            }
-            // The database could have committed and the folders landed even
-            // though the delayed recheck failed. Journal the confirmed part so
-            // the management page can see and remove what is really in the
-            // store instead of leaving an invisible copy for the next run to
-            // duplicate.
-            if let partial = error as? KernelDirectWriter.PartialWriteFailure {
-                PosterBoardLocalReceipts.remember(
-                    partial.placed.map {
-                        PosterBoardLocalReceipts.KernelWrite(
-                            pack: $0.pack, extensionID: $0.extensionID,
-                            folderName: $0.folderName, numericID: $0.numericID,
-                            parent: $0.parent, note: $0.note)
-                    },
-                    // Record every published folder, not only the ones the
-                    // delayed recheck could still see: a folder whose row the
-                    // system dropped is exactly the invisible copy this
-                    // journal exists for. Deleting a receipt whose folder is
-                    // already gone is a no-op.
-                    confirmed: Set(partial.placed.map(\.key)))
-                DriftEngine.shared.log("[内核直刷] 部分写入已登记回执：\(partial.placed.count) 个（复查确认 \(partial.confirmed.count) 个），管理页可见")
             }
             let message = error.localizedDescription
             DriftEngine.shared.log("内核直刷写入失败：\(message)")
