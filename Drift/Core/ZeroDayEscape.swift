@@ -151,6 +151,14 @@ enum ZeroDayEscape {
     /// would tear down each other's socket mid-handshake.
     private static let probeLock = NSLock()
     private static var cachedReport: Report?
+    /// When the chain last proved itself (probe or grant). A failure right
+    /// after a flash/delete is usually launchd throttling the on-demand
+    /// service, not the channel dying — Grace's field report (2026-12-13):
+    /// status flipped 可用→不可用 after successful operations. Within this
+    /// window a failure is logged and recovery is scheduled, but the
+    /// displayed verdict stays 可用.
+    private static var lastOkDate: Date?
+    private static let stickyOkWindow: TimeInterval = 300
     private static var loggerInstalled = false
     /// True while a selection-triggered probe is running, so the method row can
     /// say 探测中 instead of showing the previous verdict as if it were current.
@@ -397,7 +405,17 @@ enum ZeroDayEscape {
         report.strategy = (raw["strategy"] as? NSNumber)?.intValue
         report.arity = (raw["replyArity"] as? NSNumber)?.intValue
         lock.lock()
-        cachedReport = report
+        if ok {
+            lastOkDate = report.date
+            cachedReport = report
+        } else if let lastOk = lastOkDate,
+                  report.date.timeIntervalSince(lastOk) < stickyOkWindow,
+                  cachedReport?.ok == true {
+            // Keep the 可用 verdict; the failure still logs below and the
+            // recovery probe re-checks once the throttle lifts.
+        } else {
+            cachedReport = report
+        }
         lock.unlock()
 
         if !ok { scheduleRecoveryIfNeeded(log: log) }
@@ -506,9 +524,12 @@ enum ZeroDayEscape {
             // through `probe(force: true)`, which the channel runs at the head
             // of every apply anyway.
             lock.lock()
-            cachedReport = Report(ok: false, stage: stage, detail: message,
-                                  tokenClass: "none", entries: -1,
-                                  milliseconds: milliseconds, date: Date())
+            if !(cachedReport?.ok == true
+                 && lastOkDate.map({ Date().timeIntervalSince($0) < stickyOkWindow }) == true) {
+                cachedReport = Report(ok: false, stage: stage, detail: message,
+                                      tokenClass: "none", entries: -1,
+                                      milliseconds: milliseconds, date: Date())
+            }
             lock.unlock()
             // A grant that failed at the transport level leaves a connection
             // that will never answer again; drop it so the next run's probe
@@ -533,6 +554,7 @@ enum ZeroDayEscape {
         // successful flash — the exact inversion the field report found.
         let entryCount = (raw["entries"] as? NSNumber)?.intValue ?? -1
         lock.lock()
+        lastOkDate = Date()
         cachedReport = Report(ok: true, stage: "grant",
                               detail: "handle \(handle) · \(tokenClass) · \(route)",
                               tokenClass: tokenClass, entries: entryCount,
@@ -541,7 +563,7 @@ enum ZeroDayEscape {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: probeDidFinishNotification, object: nil)
         }
-        AppLog.write("0day：consume path=\(path) route=\(route) → handle \(handle)")
+        AppLog.write("Hotd0g：consume path=\(path) route=\(route) → handle \(handle)")
         return handle
     }
 
