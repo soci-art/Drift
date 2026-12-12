@@ -336,17 +336,28 @@ typedef void (*HDXPCDictSetStringFn)(xpc_object_t, const char *, const char *);
     pointer; \
 })
 
-/// One raw connection's fate, in a word.
+/// One raw connection's fate: the peer pid, and what the connection did.
 ///
-/// The connection is never messaged: a daemon that receives something it cannot
-/// decode may close the connection itself, which reads exactly like a service
-/// that never started. So the only thing observed is whether the connection
-/// survives being resumed, plus the peer pid when it does.
+/// Two phases, because a MachServices job may be started at connect time or only
+/// on the first message — and the two look identical if you never send anything:
+///
+///  1. resume, wait half a second, sample `xpc_connection_get_pid`;
+///  2. if there is still no peer, send one small dictionary to trigger an
+///     on-demand launch, wait again, sample again.
+///
+/// The pid is what makes the answer readable, so it is always part of the
+/// string: `no pid / quiet` means launchd never started a process even after a
+/// message; `pid 812 / quiet` means it did and the connection is fine;
+/// `pid 812 / interrupted` means the process came up and then dropped us.
 static NSString *HDRawXPCState(NSString *name) {
     HDXPCCreateFn create = HD_SYMBOL(HDXPCCreateFn, "xpc_connection_create_mach_service");
     HDXPCSetHandlerFn setHandler = HD_SYMBOL(HDXPCSetHandlerFn, "xpc_connection_set_event_handler");
     HDXPCResumeFn resume = HD_SYMBOL(HDXPCResumeFn, "xpc_connection_resume");
     HDXPCCancelFn cancel = HD_SYMBOL(HDXPCCancelFn, "xpc_connection_cancel");
+    HDXPCSendFn send = HD_SYMBOL(HDXPCSendFn, "xpc_connection_send_message_with_reply");
+    HDXPCDictCreateFn dictionaryCreate = HD_SYMBOL(HDXPCDictCreateFn, "xpc_dictionary_create");
+    HDXPCDictSetStringFn dictionarySetString =
+        HD_SYMBOL(HDXPCDictSetStringFn, "xpc_dictionary_set_string");
     typedef pid_t (*HDPidFn)(xpc_connection_t);
     HDPidFn pidOf = HD_SYMBOL(HDPidFn, "xpc_connection_get_pid");
     if (!create || !setHandler || !resume) return @"symbol-missing";
@@ -354,10 +365,6 @@ static NSString *HDRawXPCState(NSString *name) {
     xpc_connection_t connection = create(name.UTF8String, NULL, 0);
     if (!connection) return @"create-failed";
 
-    // Nothing is sent on purpose. The question is only whether launchd hands
-    // out a connection that stays up; an empty dictionary is not something this
-    // daemon can answer, and a peer that closes the connection because of it
-    // would read exactly like a service that never started.
     __block NSString *state = @"quiet";
     dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
     setHandler(connection, ^(xpc_object_t event) {
@@ -370,58 +377,36 @@ static NSString *HDRawXPCState(NSString *name) {
         dispatch_semaphore_signal(semaphore);
     });
     resume(connection);
+
+    // Phase 1: give launchd a moment without sending anything.
     dispatch_semaphore_wait(semaphore,
-                            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)));
-    NSString *result = state;
-    if ([result isEqualToString:@"quiet"] && pidOf) {
-        pid_t pid = pidOf(connection);
-        // A live peer has a pid; 0 means launchd accepted the connection but no
-        // process is behind it yet, which is the spawn failure we are hunting.
-        result = pid > 0 ? [NSString stringWithFormat:@"quiet(pid %d)", pid] : @"quiet(no pid)";
+                            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)));
+    pid_t pid = pidOf ? pidOf(connection) : -1;
+
+    // Phase 2: no peer yet — a job started on demand needs a message.
+    if (pid <= 0 && send && dictionaryCreate) {
+        xpc_object_t message = dictionaryCreate(NULL, NULL, 0);
+        if (message && dictionarySetString) dictionarySetString(message, "probe", "drift");
+        if (message) {
+            send(connection, message,
+                 dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                 ^(xpc_object_t reply) {
+                     if (reply == XPC_ERROR_CONNECTION_INVALID) state = @"reply-invalid";
+                     else if (xpc_get_type(reply) == XPC_TYPE_ERROR) state = @"reply-error";
+                     else state = @"reply";
+                     dispatch_semaphore_signal(semaphore);
+                 });
+            dispatch_semaphore_wait(semaphore,
+                                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)));
+        }
+        if (pidOf) pid = pidOf(connection);
     }
     if (cancel) cancel(connection);
-    return result;
+
+    if (!pidOf) return state;
+    return pid > 0 ? [NSString stringWithFormat:@"pid %d / %@", pid, state]
+                   : [NSString stringWithFormat:@"no pid / %@", state];
 }
-
-typedef kern_return_t (*HDLookupFn)(mach_port_t, const char *, mach_port_t *);
-
-/// `bootstrap_look_up` and the `bootstrap_port` global, resolved at runtime.
-///
-/// Both are public libSystem symbols, but the header (`servers/bootstrap.h`) and
-/// these two names have been drifting in and out of the SDK headers for years;
-/// dlsym answers the same question with no header dependency, and a missing
-/// symbol is reported instead of failing the build.
-static HDLookupFn HDLookup(void) {
-    static HDLookupFn function;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        function = (HDLookupFn)dlsym(RTLD_DEFAULT, "bootstrap_look_up");
-    });
-    return function;
-}
-
-static mach_port_t HDBootstrapPort(void) {
-    static mach_port_t port;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        mach_port_t *symbol = (mach_port_t *)dlsym(RTLD_DEFAULT, "bootstrap_port");
-        port = symbol ? *symbol : MACH_PORT_NULL;
-    });
-    return port;
-}
-
-/// Can this process reach the mach service at all, per service name?
-///
-/// Two questions in one pass, because they fail differently:
-///
-///  * `bootstrap_look_up` — is the name registered, and may this process look it
-///    up? `registered` / `unknown` / `not-privileged`, with the numeric code.
-///  * a raw connection, created and resumed but never messaged — does the
-///    connection stay up, and is there a peer process behind it? `quiet(pid N)`
-///    means launchd started the job; `quiet(no pid)` means the connection was
-///    accepted but nothing came up; `invalid` / `interrupted` mean it was torn
-///    down. This is the fact a 4097 cannot state.
-static NSDictionary<NSString *, id> *gReachability = nil;
 
 NSDictionary<NSString *, id> *hd_reachability(void) {
     // Cached: the probe calls it before any NSXPC attempt and the log's failure
