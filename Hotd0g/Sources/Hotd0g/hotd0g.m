@@ -237,6 +237,12 @@ NSDictionary<NSString *, id> *hd_stat(NSString *path) {
 
 static id gConn = nil;
 static id<HDVoiceShortcuts> gProxy = nil;
+/// Signalled when the connection is dropped while a resolve is in flight.
+///
+/// Without it a 4097 costs the whole attempt timeout: the reply block never
+/// fires (there is no reply), so the wait runs to its limit — and the strategy
+/// ladder spends its budget on the first recipe instead of reaching the others.
+static dispatch_semaphore_t gAttemptSemaphore = nil;
 
 static NSLock *ConnectLock(void) {
     static NSLock *lock;
@@ -336,11 +342,13 @@ static NSDictionary<NSString *, id> *Connect(HDStrategy strategy) {
     [gConn setInterruptionHandler:^{
         gConnectionBroken = 1;
         gDropped = YES;
+        if (gAttemptSemaphore) dispatch_semaphore_signal(gAttemptSemaphore);
         L(@"VoiceShortcuts 连接被中断");
     }];
     [gConn setInvalidationHandler:^{
         gConnectionBroken = 1;
         gDropped = YES;
+        if (gAttemptSemaphore) dispatch_semaphore_signal(gAttemptSemaphore);
         L(@"VoiceShortcuts 连接已失效");
     }];
     [gConn resume];
@@ -349,6 +357,9 @@ static NSDictionary<NSString *, id> *Connect(HDStrategy strategy) {
 
     gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *error) {
         gDropped = YES;
+        // End the wait now: this is the "no helper to talk to" case, and the
+        // reply block is never going to run for it.
+        if (gAttemptSemaphore) dispatch_semaphore_signal(gAttemptSemaphore);
         L(@"VoiceShortcuts 代理错误：%@ %ld %@", error.domain, (long)error.code,
           error.localizedDescription ?: @"");
     }];
@@ -553,7 +564,7 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     BOOL ok = NO;
     if (bookmark.length) {
         ok = HDResolveWithStrategy(bookmark, &resolvedPath, &scope, &resolveError,
-                                   2.0, 9.0, trace);
+                                   2.0, 15.0, trace);
     }
 
     NSString *tokenClass = @"none";
@@ -992,6 +1003,7 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
             __block BOOL timedOut = NO;
             dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
 
+            gAttemptSemaphore = semaphore;
             if (gReplyArity == 2) {
                 void (^reply)(id, NSError *) = ^(id wrapper, NSError *error) {
                     if (wrapper) {
@@ -1050,6 +1062,7 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
 
             NSTimeInterval left = [deadline timeIntervalSinceNow];
             if (left <= 0.2) {
+                gAttemptSemaphore = nil;
                 [trace addObject:[NSString stringWithFormat:@"s%ld/r%ld:out-of-budget",
                                   (long)gStrategyIndex, (long)retry + 1]];
                 break;
@@ -1060,6 +1073,7 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
                 timedOut = YES;
                 failure = [NSString stringWithFormat:@"no reply in %.1fs", attemptTimeout];
             }
+            gAttemptSemaphore = nil;
 
             if (scope.length) {
                 [trace addObject:[NSString stringWithFormat:@"s%ld/r%ld:ok",
@@ -1221,7 +1235,7 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
     NSData *scope = nil;
     NSString *resolveError = nil;
     BOOL resolved = HDResolveWithStrategy(forged, &resolvedPath, &scope, &resolveError,
-                                          2.0, 12.0, nil);
+                                          2.0, 15.0, nil);
     L(@"resolveBookmarkData → url=%@ scope=%lu 字节%@", resolvedPath ?: @"nil",
       (unsigned long)scope.length,
       resolveError.length ? [@" 错误=" stringByAppendingString:resolveError] : @"");
