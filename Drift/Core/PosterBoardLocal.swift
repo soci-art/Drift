@@ -279,7 +279,7 @@ enum PosterBoardLocal {
         // enrolled" and "enrolled but not re-read" (see `StoreDiagnostics`).
         //
         // Detached on purpose: it takes three more grants (the container, the
-        // preferences plist, the crash directory) and on the 0day route each
+        // preferences plist, the crash directory) and on the hotd0g route each
         // grant is a live XPC round trip, so running it inline would hold the
         // progress bar at 99 % for up to half a minute *after* the wallpaper is
         // already written. Read-only, never fatal, and its lines still land in
@@ -938,7 +938,7 @@ enum PosterBoardLocal {
     private static func locateContainerOnce(escape: any StoreEscape,
                                             deadline: Date,
                                             log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
-        // The 0day channel does not need any of what follows: the chain hands
+        // The hotd0g channel does not need any of what follows: the chain hands
         // out an extension for the containers root, so the store is one
         // `readdir` away. Taking this branch first keeps the pathleak/CSStore
         // machinery untouched — it exists for a backend that cannot enumerate.
@@ -1222,7 +1222,7 @@ enum PosterBoardLocal {
 
     /// Find the store by listing the containers root through `escape`.
     ///
-    /// This is the 0day channel's whole location story: one extension for
+    /// This is the hotd0g channel's whole location story: one extension for
     /// `/private/var/mobile/Containers/Data/Application` covers every app
     /// container beneath it, so the store is found by reading each container's
     /// own metadata instead of by scanning inode ranges. Two identifiers are

@@ -13,7 +13,7 @@ struct DriftSettingsView: View {
     @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
 
     @State private var importingPairing = false
-    /// Bumped when a 0day probe finishes, so the 运行时探测 row re-renders.
+    /// Bumped when a hotd0g probe finishes, so the 运行时探测 row re-renders.
     @State private var zeroDayProbeRevision = 0
     @State private var showGuide = false
     @State private var confirmResetPairing = false
@@ -535,7 +535,7 @@ struct DriftSettingsView: View {
             Text("服务是按需启动的：在快捷指令里跑一条，再回来点「可用性诊断」通常就通了；也可以等半分钟让它自己重试。")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        Text("Hotd0g直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，打开 App、选中该方式、以及每次写入前都会探测；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
+        Text("Hotd0g直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，打开 App、选中该方式、以及每次写入前都会探测；探测不过就不会写。这条链是已公开的漏洞，系统更新后可能失效。")
             .font(.caption).foregroundStyle(.secondary)
     }
 

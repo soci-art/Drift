@@ -324,7 +324,7 @@ final class DriftEngine {
                 templates: [],
                 deviceVersion: deviceVersion,
                 log: { AppLog.write($0) },
-                progress: { overall in self.logProgress("posterboard 0day", overall) })
+                progress: { overall in self.logProgress("posterboard hotd0g", overall) })
             lastPosterBoardEffect = outcome.effect
             lastVerification = outcome.verification
             log("Apply succeeded: the wallpapers are in PosterBoard's container; "

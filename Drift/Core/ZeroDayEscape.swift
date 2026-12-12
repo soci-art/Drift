@@ -20,7 +20,7 @@ import Hotd0g
 ///  * a version gate, so an obviously-patched system is refused before any
 ///    attempt;
 ///  * a cached **runtime probe** — connect, then one real grant on the
-///    containers root — because a version number cannot prove a 0day is still
+///    containers root — because a version number cannot prove a hotd0g is still
 ///    there (a Rapid Security Response patches the component and leaves the
 ///    version alone);
 ///  * the error wording, so a failed handshake reads as the layer that failed
@@ -31,7 +31,7 @@ import Hotd0g
 /// It is not a jailbreak and it adds no entitlement: the escape runs as
 /// `mobile`, exactly as this app does, and every write still goes through the
 /// same store layout and the same activation step as 本机直刷. It is also not
-/// stable — a 0day is a countdown — which is why nothing caches "available"
+/// stable — a hotd0g is a countdown — which is why nothing caches "available"
 /// across a failure and why the channel re-probes immediately before writing.
 enum ZeroDayEscape {
     /// The mach service the chain talks to.
@@ -282,7 +282,7 @@ enum ZeroDayEscape {
             let passed = cachedReport?.ok ?? false
             lock.unlock()
             guard !passed else { return }
-            let line = "0day 探测：失败后自动重试一次（第 \(recoveryAttempts) 轮）"
+            let line = "Hotd0g 探测：失败后自动重试一次（第 \(recoveryAttempts) 轮）"
             log?(line)
             AppLog.write(line)
             _ = probe(force: true) { message in log?(message) }
@@ -314,7 +314,7 @@ enum ZeroDayEscape {
             let window = cached.ok ? recentSuccessWindow : recentFailureWindow
             if age < window {
                 lock.unlock()
-                let line = "0day 探测：沿用 \(Int(age)) 秒前的结论（\(cached.ok ? "可用" : "不可用")）"
+                let line = "Hotd0g 探测：沿用 \(Int(age)) 秒前的结论（\(cached.ok ? "可用" : "不可用")）"
                 log?(line)
                 AppLog.write(line)
                 return cached
@@ -401,7 +401,7 @@ enum ZeroDayEscape {
         lock.unlock()
 
         if !ok { scheduleRecoveryIfNeeded(log: log) }
-        let line = "0day 探测：\(report.summary)"
+        let line = "Hotd0g 探测：\(report.summary)"
         log?(line)
         AppLog.write(line)
         ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "probe",
