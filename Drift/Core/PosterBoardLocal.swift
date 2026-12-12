@@ -1234,6 +1234,29 @@ enum PosterBoardLocal {
         throws -> (path: String, handle: Int64) {
         let started = DispatchTime.now()
         let root = applicationsRoot
+
+        // A container found by an earlier run is a precise address: try it
+        // first, with the same identity check the enumeration applies. The root
+        // grant + readdir below is the expensive part (one XPC round trip and a
+        // few hundred directory entries), and on a device that flashes twice in
+        // a row the answer is almost always the same container.
+        let cached = cachedContainer
+        if !cached.isEmpty {
+            do {
+                let handle = try escape.consume(path: cached, createDirectory: true)
+                if isPosterBoardContainer(atPath: cached) {
+                    log("\(escape.channelName) 定位：沿用缓存容器（handle \(handle)）")
+                    return (cached, handle)
+                }
+                escape.release(handle)
+                cachedContainer = ""
+                log("\(escape.channelName) 定位：缓存容器已经不是商店，清掉重找")
+            } catch {
+                cachedContainer = ""
+                log("\(escape.channelName) 定位：缓存容器授权失败（\(error.localizedDescription)），改走枚举")
+            }
+        }
+
         do {
             // Everything happens while the root extension is live: the
             // identification below reads each container's metadata plist and

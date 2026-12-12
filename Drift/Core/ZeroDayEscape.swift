@@ -250,6 +250,45 @@ enum ZeroDayEscape {
     /// immediately makes the refusal last longer.
     private static let recentFailureWindow: TimeInterval = 30
 
+    // MARK: - Recovery
+
+    /// One automatic retry after a failed probe.
+    ///
+    /// A refusal is usually the daemon not being up yet (launchd starts it on
+    /// demand and throttles a job that keeps being spawned), so the useful
+    /// action is to wait — not to ask again immediately, and not to make the
+    /// user remember to come back. The retry lands just past the failure window
+    /// and updates the row through the usual notification. At most two rounds
+    /// per process: after that the channel is genuinely unavailable and further
+    /// attempts only add spawn pressure.
+    private static let recoveryDelay: TimeInterval = 32
+    private static let recoveryRounds = 2
+    private static var recoveryScheduled = false
+    private static var recoveryAttempts = 0
+
+    private static func scheduleRecoveryIfNeeded(log: ((String) -> Void)?) {
+        lock.lock()
+        let already = recoveryScheduled || recoveryAttempts >= recoveryRounds
+        if !already {
+            recoveryScheduled = true
+            recoveryAttempts += 1
+        }
+        lock.unlock()
+        guard !already else { return }
+
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + recoveryDelay) {
+            lock.lock()
+            recoveryScheduled = false
+            let passed = cachedReport?.ok ?? false
+            lock.unlock()
+            guard !passed else { return }
+            let line = "0day 探测：失败后自动重试一次（第 \(recoveryAttempts) 轮）"
+            log?(line)
+            AppLog.write(line)
+            _ = probe(force: true) { message in log?(message) }
+        }
+    }
+
     // MARK: - Probe
 
     /// Connect, then do one real grant on the containers root.
@@ -361,6 +400,7 @@ enum ZeroDayEscape {
         cachedReport = report
         lock.unlock()
 
+        if !ok { scheduleRecoveryIfNeeded(log: log) }
         let line = "0day 探测：\(report.summary)"
         log?(line)
         AppLog.write(line)

@@ -8,6 +8,7 @@ import UserNotifications
 /// needs — the base app's tweak/developer/update settings do not exist here.
 struct DriftSettingsView: View {
     @EnvironmentObject private var session: DriftSession
+    @Environment(\.openURL) private var openURL
     @ObservedObject private var wirelessPair = WirelessPairing.shared
     @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
 
@@ -521,7 +522,20 @@ struct DriftSettingsView: View {
                     .multilineTextAlignment(.trailing)
             }
         }
-        Text("0day直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，每次写入前先探测一次；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
+        if let report, !report.ok {
+            // The daemon is started on demand: warming it up from Shortcuts is
+            // the one user action that reliably changes the next probe, and it
+            // costs nothing compared with re-signing anything.
+            Button {
+                if let url = URL(string: "shortcuts://") { openURL(url) }
+            } label: {
+                Label("打开快捷指令预热", systemImage: "arrow.up.forward.app")
+            }
+            .buttonStyle(.borderless)
+            Text("服务是按需启动的：在快捷指令里跑一条，再回来点「可用性诊断」通常就通了；也可以等半分钟让它自己重试。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Text("Hotd0g直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，打开 App、选中该方式、以及每次写入前都会探测；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
             .font(.caption).foregroundStyle(.secondary)
     }
 
