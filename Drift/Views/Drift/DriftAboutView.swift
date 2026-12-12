@@ -139,7 +139,9 @@ struct DriftAboutView: View {
     /// truncated at 36 (Grace's field screenshot); long version
     /// names wrap instead.
     private var tableHeader: some View {
-        HStack(spacing: 2) {
+        // Top-aligned with a fixed height so every column name starts
+        // on the same line (Grace, 2026-12-13: headers looked ragged).
+        HStack(alignment: .top, spacing: 2) {
             Text("系统版本").frame(maxWidth: .infinity, alignment: .leading)
             Text("免注销直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Text("注销直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -168,6 +170,8 @@ struct DriftAboutView: View {
         // (Grace, 2026-12-12: 本机…/Hotd… ellipses at caption size
         // in 36pt columns — names must show in full).
         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .frame(height: 60, alignment: .top)
     }
 
     private func tableRow(_ row: TableRow) -> some View {
