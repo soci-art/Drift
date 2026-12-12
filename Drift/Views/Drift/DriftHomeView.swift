@@ -272,6 +272,15 @@ struct DriftHomeView: View {
                     }
                     .padding(16)
                     .driftPageWidth()
+                    // The pick lives in @AppStorage: writing it
+                    // publishes back through UserDefaults on a later
+                    // runloop turn, outside any transaction the tap
+                    // set — so the switch animated anyway (builds 11
+                    // and 12 field videos). Disabling animation for
+                    // these two values at the page level is what
+                    // actually holds (Grace, 2026-12-12).
+                    .animation(nil, value: manualPickRaw)
+                    .animation(nil, value: zeroDayProbeRevision)
                 }
             }
             .navigationTitle(AppVersion.channel == .release ? "Drift" : "")
