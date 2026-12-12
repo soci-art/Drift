@@ -27,12 +27,10 @@ import Foundation
 /// matching record — first run, or any build change — goes
 /// through the full covered check above, fail-closed as before.
 ///
-/// The verdict always comes from the shared update checker, which
-/// already routes by the bundle's channel stamp — formal builds
-/// watch the formal releases, nightly builds the nightly
-/// pre-release, alpha builds the alpha pre-release — so this gate
-/// needs no line logic of its own and behaves the same in every
-/// line's code.
+/// The verdict always comes from the shared update checker. The
+/// formal build watches the formal releases only (Grace,
+/// 2026-12-12: pre-release detection is deleted from the formal
+/// line), so this gate needs no line logic of its own.
 @MainActor
 final class UpdateGate: ObservableObject {
     static let shared = UpdateGate()

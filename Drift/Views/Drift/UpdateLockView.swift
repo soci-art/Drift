@@ -54,7 +54,7 @@ struct UpdateLockView: View {
             .padding(.horizontal, 36)
         }
         .sheet(isPresented: $showUpdatePage) {
-            NavigationStack { AppUpdateView(presentedUnderLock: true) }
+            NavigationStack { AppUpdateView() }
         }
     }
 
