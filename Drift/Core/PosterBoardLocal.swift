@@ -243,6 +243,7 @@ enum PosterBoardLocal {
         selection: PosterBoardSelection,
         templates: [TemplateFile] = [],
         deviceVersion: String,
+        escape: any StoreEscape = WorseQueryStoreEscape(),
         log: @escaping @Sendable (String) -> Void,
         progress: @escaping (Double) -> Void
     ) async throws -> PosterBoardLocalOutcome {
@@ -266,11 +267,27 @@ enum PosterBoardLocal {
         let write = try await offMainActor {
             try inject(selection: selection, templates: templates,
                        generatedVideoDirectory: generatedVideoDirectory,
-                       deviceVersion: deviceVersion, log: log, progress: reported)
+                       deviceVersion: deviceVersion, escape: escape,
+                       log: log, progress: reported)
         }
         progress(99)
         let verification = verify(write, log: log)
         progress(100)
+        // The store read-back above proves the folders are on disk. This
+        // snapshot records what the store, its database and PosterBoard's own
+        // preferences say about them — the difference between "wrote but never
+        // enrolled" and "enrolled but not re-read" (see `StoreDiagnostics`).
+        //
+        // Detached on purpose: it takes three more grants (the container, the
+        // preferences plist, the crash directory) and on the 0day route each
+        // grant is a live XPC round trip, so running it inline would hold the
+        // progress bar at 99 % for up to half a minute *after* the wallpaper is
+        // already written. Read-only, never fatal, and its lines still land in
+        // the log when they are done.
+        Task.detached(priority: .utility) {
+            StoreDiagnostics.captureAndRecord(escape: escape, container: write.container,
+                                              channel: escape.channelName, log: log)
+        }
         let effect = PosterBoardEffect(
             kind: .closePosterBoard,
             headline: "刷入完成，壁纸已写入",
@@ -292,38 +309,42 @@ enum PosterBoardLocal {
     /// read from a settings refresh. An unreachable channel prunes
     /// nothing: a receipt is dropped only on proof it is orphaned.
     static func pruneOrphanedLocalReceipts(
-        log: @escaping @Sendable (String) -> Void) async {
+        escape: any StoreEscape = WorseQueryStoreEscape(),
+        log: @escaping @Sendable (String) -> Void) async throws {
+        // Both on-device channels share this store and one receipt journal, so
+        // a pass with either escape can prove *any* on-device receipt orphaned.
+        // Filtering by the escape that happens to be open would leave the other
+        // channel's superseded rows in Settings for good.
         let candidates = PosterBoardLocalReceipts.load()
-            .filter { $0.resolvedChannel == .local }
+            .filter { $0.resolvedChannel == .local || $0.resolvedChannel == .zeroDay }
         guard !candidates.isEmpty else { return }
-        do {
-            try await offMainActor {
-                let opened = try openContainer(log: log)
-                defer { WorseQueryEscape.release(opened.handle) }
-                let container = opened.path
-                let manager = FileManager.default
-                for receipt in candidates {
-                    guard receipt.path.hasPrefix(container + "/"),
-                          receipt.path.contains(PosterBoard.storeDirectoryName)
-                    else { continue }
-                    if !manager.fileExists(atPath: receipt.path) {
-                        PosterBoardLocalReceipts.forget(id: receipt.id)
-                        log("回执 \(receipt.id)（\(receipt.pack)）：目录已不在商店里，孤儿回执已清理。")
-                    }
+        // Throws when the store cannot be opened, so the caller can hand the job
+        // to the other on-device channel instead of silently skipping the pass.
+        try await offMainActor {
+            let opened = try openContainer(escape: escape, log: log)
+            defer { escape.release(opened.handle) }
+            let container = opened.path
+            let manager = FileManager.default
+            for receipt in candidates {
+                guard receipt.path.hasPrefix(container + "/"),
+                      receipt.path.contains(PosterBoard.storeDirectoryName)
+                else { continue }
+                if !manager.fileExists(atPath: receipt.path) {
+                    PosterBoardLocalReceipts.forget(id: receipt.id)
+                    log("回执 \(receipt.id)（\(receipt.pack)）：目录已不在商店里，孤儿回执已清理。")
                 }
             }
-        } catch {
-            log("孤儿回执清理跳过：\(error.localizedDescription)")
         }
     }
 
     /// Delete one descriptor this channel wrote, then read the store back to
     /// confirm it is gone. Driven by the receipt list in Settings.
     static func delete(receipt: PosterBoardLocalReceipt,
+                       escape: any StoreEscape = WorseQueryStoreEscape(),
                        log: @escaping @Sendable (String) -> Void) async throws {
         try await offMainActor {
-            let opened = try openContainer(log: log)
-            defer { WorseQueryEscape.release(opened.handle) }
+            let opened = try openContainer(escape: escape, log: log)
+            defer { escape.release(opened.handle) }
             let container = opened.path
             guard receipt.path.hasPrefix(container + "/"),
                   receipt.path.contains(PosterBoard.storeDirectoryName) else {
@@ -350,10 +371,11 @@ enum PosterBoardLocal {
     /// store. Opens the container once; throws when the local store cannot be
     /// read, so the caller can say "未核对" instead of guessing.
     static func existingReceiptIDs(_ receipts: [PosterBoardLocalReceipt],
+                                   escape: any StoreEscape = WorseQueryStoreEscape(),
                                    log: @escaping @Sendable (String) -> Void) async throws -> Set<String> {
         try await offMainActor {
-            let opened = try openContainer(log: log)
-            defer { WorseQueryEscape.release(opened.handle) }
+            let opened = try openContainer(escape: escape, log: log)
+            defer { escape.release(opened.handle) }
             let manager = FileManager.default
             let found = receipts.filter { manager.fileExists(atPath: $0.path) }
             log("本机对账：\(found.count)/\(receipts.count) 条回执的描述符仍在商店目录里。")
@@ -364,13 +386,14 @@ enum PosterBoardLocal {
     /// Enumerate the descriptors currently in the local store, scoped to the
     /// managed providers. Returns the container path plus one row per folder.
     static func enumerateLocalStore(
+        escape: any StoreEscape = WorseQueryStoreEscape(),
         log: @escaping @Sendable (String) -> Void
     ) async throws -> (container: String,
                       items: [(provider: String, uuid: String, name: String,
                                packageName: String, generation: Int, path: String)]) {
         try await offMainActor {
-            let opened = try openContainer(log: log)
-            defer { WorseQueryEscape.release(opened.handle) }
+            let opened = try openContainer(escape: escape, log: log)
+            defer { escape.release(opened.handle) }
             let container = opened.path
             let root = container + PosterBoard.storeRoot
             let manager = FileManager.default
@@ -412,10 +435,11 @@ enum PosterBoardLocal {
     static func deleteManagedDescriptor(provider: String,
                                         uuid: String,
                                         generation: Int,
+                                        escape: any StoreEscape = WorseQueryStoreEscape(),
                                         log: @escaping @Sendable (String) -> Void) async throws {
         try await offMainActor {
-            let opened = try openContainer(log: log)
-            defer { WorseQueryEscape.release(opened.handle) }
+            let opened = try openContainer(escape: escape, log: log)
+            defer { escape.release(opened.handle) }
             let container = opened.path
             let root = container + PosterBoard.storeRoot
             let path = root + "/\(generation)/Extensions/\(provider)/descriptors/\(uuid)"
@@ -463,6 +487,7 @@ enum PosterBoardLocal {
         templates: [TemplateFile],
         generatedVideoDirectory: URL?,
         deviceVersion: String,
+        escape: any StoreEscape,
         log: @escaping @Sendable (String) -> Void,
         progress: @escaping (Double) -> Void
     ) throws -> LocalWrite {
@@ -510,10 +535,10 @@ enum PosterBoardLocal {
         guard !sources.isEmpty else { throw DriftError("没有可注入的 PosterBoard 包、模板或视频。") }
 
         // One extension for the whole run: every copy below needs it live.
-        let opened = try openContainer(log: log)
-        defer { WorseQueryEscape.release(opened.handle) }
+        let opened = try openContainer(escape: escape, log: log)
+        defer { escape.release(opened.handle) }
         let container = opened.path
-        log("PosterBoard container (local): \(container)")
+        log("PosterBoard container (\(escape.channelName)): \(container)")
 
         let root = container + PosterBoard.storeRoot
         let generations = generationDirectories(in: root)
@@ -566,7 +591,8 @@ enum PosterBoardLocal {
                                                numericID: unit.numericID,
                                                pack: source.name, note: "原样写")
                             placed.append(entry)
-                            PosterBoardLocalReceipts.remember(entry)
+                            PosterBoardLocalReceipts.remember(entry,
+                                                              channel: escape.receiptChannel)
                             done += 1
                             log("  原样写 ✅ \(position + 1)/\(plan.units.count) → \(unit.key)")
                             progress(overall(done))
@@ -602,7 +628,8 @@ enum PosterBoardLocal {
                                            extensionID: descriptor.extensionID,
                                            numericID: numericID, pack: source.name)
                         placed.append(entry)
-                        PosterBoardLocalReceipts.remember(entry)
+                        PosterBoardLocalReceipts.remember(entry,
+                                                          channel: escape.receiptChannel)
                         done += 1
                         log("  ✅ \(position + 1)/\(descriptors.count) → \(descriptor.extensionID)")
                         progress(overall(done))
@@ -826,18 +853,22 @@ enum PosterBoardLocal {
     /// the applications root: on a real 27.2 device the kernel refuses it with
     /// -6, and the old order let that refusal kill the run before pathleak was
     /// reached (feedback #77–81).
-    private static func openContainer(log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
-        try coordinatedContainer(purpose: .formal, log: log)
+    private static func openContainer(escape: any StoreEscape,
+                                      log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
+        try coordinatedContainer(purpose: .formal, escape: escape, log: log)
     }
 
     private static func openContainerForPrewarm(log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
-        try coordinatedContainer(purpose: .prewarm, log: log)
+        // Prewarm is 本机直刷's own optimisation: it walks the pathleak scan
+        // ahead of time, which only that channel needs.
+        try coordinatedContainer(purpose: .prewarm, escape: WorseQueryStoreEscape(), log: log)
     }
 
     /// Serialize location attempts. `openContainer`'s contract stays the same
     /// for every caller; this only stops a prewarm and an apply from running
     /// two pathleak scans at once.
     private static func coordinatedContainer(purpose: LocationPurpose,
+                                             escape: any StoreEscape,
                                              log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
         locationCondition.lock()
         while locationRunning { locationCondition.wait() }
@@ -859,12 +890,13 @@ enum PosterBoardLocal {
             locationCondition.unlock()
         }
 
-        let result = try locateContainer(log: log)
+        let result = try locateContainer(escape: escape, log: log)
         succeeded = true
         return result
     }
 
-    private static func locateContainer(log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
+    private static func locateContainer(escape: any StoreEscape,
+                                        log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
         var lastFailure: DriftError?
         let deadline = Date().addingTimeInterval(90)
         for round in 1...3 {
@@ -873,7 +905,7 @@ enum PosterBoardLocal {
                 break
             }
             do {
-                let opened = try locateContainerOnce(deadline: deadline, log: log)
+                let opened = try locateContainerOnce(escape: escape, deadline: deadline, log: log)
                 if round > 1 { log("本机定位：第 \(round) 轮命中") }
                 return opened
             } catch let miss as LocateMiss {
@@ -903,8 +935,16 @@ enum PosterBoardLocal {
         throw lastFailure ?? DriftError("这次没找到壁纸商店。")
     }
 
-    private static func locateContainerOnce(deadline: Date,
+    private static func locateContainerOnce(escape: any StoreEscape,
+                                            deadline: Date,
                                             log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
+        // The 0day channel does not need any of what follows: the chain hands
+        // out an extension for the containers root, so the store is one
+        // `readdir` away. Taking this branch first keeps the pathleak/CSStore
+        // machinery untouched — it exists for a backend that cannot enumerate.
+        if escape.locatesByEnumeration {
+            return try locateByEnumeration(escape: escape, log: log)
+        }
         let backendName = WorseQueryEscape.backend(
             deviceVersion: WorseQueryEscape.processVersion,
             buildVersion: WorseQueryEscape.processBuildVersion).rawValue
@@ -920,20 +960,20 @@ enum PosterBoardLocal {
         if !cached.isEmpty {
             log("consume 容器缓存：\(cached)（createDirectory: false，探测）")
             do {
-                let probeHandle = try WorseQueryEscape.consume(path: cached, createDirectory: false)
+                let probeHandle = try escape.consume(path: cached, createDirectory: false)
                 if isPosterBoardContainer(atPath: cached) {
                     // The probe only needed to read. Drop it and re-consume
                     // with createDirectory:true for the write run, matching the
                     // known/CSStore paths instead of handing a read-probe
                     // extension to install().
-                    WorseQueryEscape.release(probeHandle)
-                    let handle = try WorseQueryEscape.consume(path: cached, createDirectory: true)
+                    escape.release(probeHandle)
+                    let handle = try escape.consume(path: cached, createDirectory: true)
                     PosterBoardContainerLocator.clearProgress()
                     log(String(format: "PosterBoard container: cached path verified（总定位 %.0f ms）",
                                millis(since: locateStart)))
                     return (cached, handle)
                 }
-                WorseQueryEscape.release(probeHandle)
+                escape.release(probeHandle)
                 log("缓存 consume 成功但内容核对不是 PosterBoard——清掉缓存换路")
                 cachedContainer = ""
             } catch {
@@ -957,10 +997,10 @@ enum PosterBoardLocal {
             log("已知容器路径：\(known.count) 个（隧道缓存 / 旧回执）")
             var ignoredRechecks: [String] = []
             var knownTotals = ProbeTotals()
-            if let path = tryConsumePosterBoard(among: known, label: "已知路径",
+            if let path = tryConsumePosterBoard(among: known, escape: escape, label: "已知路径",
                                                 deferredRechecks: &ignoredRechecks,
                                                 totals: &knownTotals, log: log) {
-                let handle = try WorseQueryEscape.consume(path: path, createDirectory: true)
+                let handle = try escape.consume(path: path, createDirectory: true)
                 cachedContainer = path
                 PosterBoardContainerLocator.clearProgress()
                 log(String(format: "PosterBoard container resolved from a known path: %@（handle %lld，总定位 %.0f ms）",
@@ -981,12 +1021,12 @@ enum PosterBoardLocal {
             if let container = lookup.path, isApplicationContainerPath(container) {
                 log("CSStore 返回候选容器：\(container)，开始授权和商店目录身份核验")
                 do {
-                    let probeHandle = try WorseQueryEscape.consume(path: container, createDirectory: false)
+                    let probeHandle = try escape.consume(path: container, createDirectory: false)
                     let identified = isPosterBoardContainer(atPath: container)
-                    WorseQueryEscape.release(probeHandle)
+                    escape.release(probeHandle)
                     if identified {
                         do {
-                            let handle = try WorseQueryEscape.consume(path: container, createDirectory: true)
+                            let handle = try escape.consume(path: container, createDirectory: true)
                             cachedContainer = container
                             PosterBoardContainerLocator.clearProgress()
                             log(String(format: "CSStore 命中 PosterBoard 容器：%@（handle %lld，总定位 %.0f ms）",
@@ -1020,7 +1060,7 @@ enum PosterBoardLocal {
             deadline: deadline,
             log: log
         ) { leaked, segment in
-            if let found = tryConsumePosterBoard(among: leaked,
+            if let found = tryConsumePosterBoard(among: leaked, escape: escape,
                                                  label: "pathleak 第 \(segment) 段",
                                                  deferredRechecks: &recheckCandidates,
                                                  totals: &pathleakTotals,
@@ -1040,7 +1080,7 @@ enum PosterBoardLocal {
             let candidates = recheckCandidates
             var repeatedCandidates: [String] = []
             log("pathleak 周期补问：扫到第 \(segment) 段，按收集顺序复查 \(candidates.count) 个候选，第 \(periodicRecheckRounds) 轮")
-            let found = tryConsumePosterBoard(among: candidates,
+            let found = tryConsumePosterBoard(among: candidates, escape: escape,
                                               label: "pathleak 周期补问第 \(periodicRecheckRounds) 轮（第 \(segment) 段后）",
                                               deferredRechecks: &repeatedCandidates,
                                               totals: &pathleakTotals,
@@ -1060,7 +1100,7 @@ enum PosterBoardLocal {
             // line after segment 113). Fall through instead and let it try.
         }
         if let path = pathleak.foundPath {
-            let handle = try WorseQueryEscape.consume(path: path, createDirectory: true)
+            let handle = try escape.consume(path: path, createDirectory: true)
             cachedContainer = path
             log(String(format: "pathleak 命中：停在第 %d 段，实际扫过 %llu/%llu 个 inode，枚举耗时 %.0f ms",
                        pathleak.segments, pathleak.scannedInodes,
@@ -1090,7 +1130,7 @@ enum PosterBoardLocal {
                 pathleakTotals.probed += 1
                 let probeHandle: Int64
                 do {
-                    probeHandle = try WorseQueryEscape.consume(path: candidate, createDirectory: false)
+                    probeHandle = try escape.consume(path: candidate, createDirectory: false)
                 } catch {
                     pathleakTotals.refused += 1
                     log("pathleak 终局补问结果：\(candidate) 本轮 consume 被拒（\(error.localizedDescription)）")
@@ -1099,7 +1139,7 @@ enum PosterBoardLocal {
 
                 pathleakTotals.consumed += 1
                 let identified = isPosterBoardContainer(atPath: candidate)
-                WorseQueryEscape.release(probeHandle)
+                escape.release(probeHandle)
                 guard identified else {
                     log("pathleak 终局补问结果：\(candidate) consume 成功，但身份核对未通过")
                     continue
@@ -1107,7 +1147,7 @@ enum PosterBoardLocal {
                 pathleakTotals.identified += 1
 
                 log("pathleak 终局补问命中：第 \(finalRound) 轮、第 \(index + 1)/\(candidatesToRetry.count) 个候选：\(candidate)")
-                let handle = try WorseQueryEscape.consume(path: candidate, createDirectory: true)
+                let handle = try escape.consume(path: candidate, createDirectory: true)
                 cachedContainer = candidate
                 log(String(format: "PosterBoard container resolved from final recheck: %@（handle %lld，总定位 %.0f ms）",
                            candidate, handle, millis(since: locateStart)))
@@ -1134,7 +1174,7 @@ enum PosterBoardLocal {
         // pathleak route above is the one that has to work.
         var rootFailure = ""
         do {
-            let listed: [String] = try WorseQueryEscape.withAccess(
+            let listed: [String] = try escape.withAccess(
                 to: applicationsRoot, createDirectory: true) {
                 let names = (try? FileManager.default.contentsOfDirectory(
                     atPath: applicationsRoot).sorted()) ?? []
@@ -1142,7 +1182,7 @@ enum PosterBoardLocal {
             }
             log("根目录扩展可用，\(listed.count) 个应用容器路径")
             if let path = firstPosterBoardContainer(among: listed) {
-                let handle = try WorseQueryEscape.consume(path: path, createDirectory: true)
+                let handle = try escape.consume(path: path, createDirectory: true)
                 cachedContainer = path
                 PosterBoardContainerLocator.clearProgress()
                 log(String(format: "PosterBoard container resolved by root listing: %@（handle %lld，总定位 %.0f ms）",
@@ -1180,9 +1220,149 @@ enum PosterBoardLocal {
             && pathleak.coverage >= 0.999)
     }
 
+    /// Find the store by listing the containers root through `escape`.
+    ///
+    /// This is the 0day channel's whole location story: one extension for
+    /// `/private/var/mobile/Containers/Data/Application` covers every app
+    /// container beneath it, so the store is found by reading each container's
+    /// own metadata instead of by scanning inode ranges. Two identifiers are
+    /// accepted, because a container's metadata plist is the authority while
+    /// the store directory is the fallback for a container whose plist the
+    /// system will not hand over.
+    private static func locateByEnumeration(escape: any StoreEscape,
+                                            log: @escaping @Sendable (String) -> Void)
+        throws -> (path: String, handle: Int64) {
+        let started = DispatchTime.now()
+        let root = applicationsRoot
+
+        // A container found by an earlier run is a precise address: try it
+        // first, with the same identity check the enumeration applies. The root
+        // grant + readdir below is the expensive part (one XPC round trip and a
+        // few hundred directory entries), and on a device that flashes twice in
+        // a row the answer is almost always the same container.
+        let cached = cachedContainer
+        if !cached.isEmpty {
+            do {
+                let handle = try escape.consume(path: cached, createDirectory: true)
+                if isPosterBoardContainer(atPath: cached) {
+                    log("\(escape.channelName) 定位：沿用缓存容器（handle \(handle)）")
+                    return (cached, handle)
+                }
+                escape.release(handle)
+                cachedContainer = ""
+                log("\(escape.channelName) 定位：缓存容器已经不是商店，清掉重找")
+            } catch {
+                cachedContainer = ""
+                log("\(escape.channelName) 定位：缓存容器授权失败（\(error.localizedDescription)），改走枚举")
+            }
+        }
+
+        do {
+            // Everything happens while the root extension is live: the
+            // identification below reads each container's metadata plist and
+            // store directory, and those reads are exactly what the extension
+            // buys. The container's own extension is consumed (and kept) before
+            // this scope closes, so it outlives the root one.
+            return try escape.withAccess(to: root, createDirectory: false) {
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+                log("\(escape.channelName) 定位：容器根目录 \(names.count) 项")
+                guard !names.isEmpty else { throw DriftError("这次没找到壁纸商店。") }
+
+                // Two identifiers, in this order: the container's own metadata
+                // is the authority; the store directory is the fallback for a
+                // container whose metadata plist the system refuses to hand
+                // over. A plist that names another app is neither — it is
+                // proof that the container is not ours, so it is excluded here
+                // rather than re-examined later. Either way it is one pass over
+                // the root — no inode sweep and no LaunchServices query.
+                var identified: [String] = []
+                var byStore: [String] = []
+                var excluded = 0
+                for name in names {
+                    let path = root + "/" + name
+                    switch containerIdentity(at: path) {
+                    case .posterBoard:
+                        identified.append(path)
+                    case .other:
+                        excluded += 1
+                    case .unidentified:
+                        if hasStoreDirectory(atPath: path) { byStore.append(path) }
+                    }
+                }
+                log("\(escape.channelName) 定位：按容器标识命中 \(identified.count) 个，元数据不可读而按商店目录命中 \(byStore.count) 个，按标识排除 \(excluded) 个")
+
+                for candidate in identified + byStore {
+                    do {
+                        let handle = try escape.consume(path: candidate, createDirectory: true)
+                        guard isPosterBoardContainer(atPath: candidate) else {
+                            escape.release(handle)
+                            log("\(escape.channelName) 定位：\(candidate) 授权成功但不是商店，跳过")
+                            continue
+                        }
+                        cachedContainer = candidate
+                        PosterBoardContainerLocator.clearProgress()
+                        log(String(format: "PosterBoard container resolved by enumeration: %@（handle %lld，总定位 %.0f ms）",
+                                   candidate, handle, millis(since: started)))
+                        return (candidate, handle)
+                    } catch {
+                        log("\(escape.channelName) 定位：\(candidate) 授权失败（\(error.localizedDescription)）")
+                    }
+                }
+                log(String(format: "\(escape.channelName) 定位失败：枚举了 %d 个容器，没有一个是 PosterBoard（耗时 %.0f ms）",
+                           names.count, millis(since: started)))
+                throw DriftError("这次没找到壁纸商店。")
+            }
+        } catch let error as DriftError {
+            throw error
+        } catch {
+            log("\(escape.channelName) 定位：容器根目录读不到（\(error.localizedDescription)）")
+            throw DriftError("这次没找到壁纸商店。")
+        }
+    }
+
+    /// The bundle identifier a container's own metadata names, or nil.
+    private static func containerIdentifier(at path: String) -> String? {
+        guard let data = metadataPlist(at: path),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: nil),
+              let dictionary = plist as? [String: Any] else { return nil }
+        return dictionary["MCMMetadataIdentifier"] as? String
+    }
+
+    /// The container's metadata plist, read through POSIX rather than Foundation.
+    ///
+    /// The file name starts with a dot, and Foundation's directory enumerations
+    /// skip dotted entries — reading it by name through `Data(contentsOf:)` has
+    /// been observed to be the fragile step in this area (WCLab reads it with
+    /// open/read for the same reason). `O_NOFOLLOW` because the file lives in
+    /// another app's container: a link planted there must not be followed, and
+    /// the name is a fixed one under a path the caller already authenticated.
+    private static func metadataPlist(at path: String) -> Data? {
+        let file = path + "/.com.apple.mobile_container_manager.metadata.plist"
+        let descriptor = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        while data.count < 256 * 1024 {
+            let got = chunk.withUnsafeMutableBytes { buffer -> Int in
+                guard let base = buffer.baseAddress else { return 0 }
+                return read(descriptor, base, buffer.count)
+            }
+            if got < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if got == 0 { break }
+            data.append(contentsOf: chunk[0..<got])
+        }
+        return data.isEmpty ? nil : data
+    }
+
     /// Probe candidates in parallel once; retain successful consumes whose
     /// content identity check failed for a later bounded recheck.
     private static func tryConsumePosterBoard(among candidates: [String],
+                                              escape: any StoreEscape,
                                               label: String,
                                               deferredRechecks: inout [String],
                                               totals: inout ProbeTotals,
@@ -1229,10 +1409,10 @@ enum PosterBoardLocal {
                 lock.unlock()
                 if stopNow { return }
                 do {
-                    let handle = try WorseQueryEscape.consume(path: candidate, createDirectory: false)
+                    let handle = try escape.consume(path: candidate, createDirectory: false)
                     lock.lock(); consumed += 1; lock.unlock()
                     let ok = isPosterBoardContainer(atPath: candidate)
-                    WorseQueryEscape.release(handle)
+                    escape.release(handle)
                     if ok {
                         lock.lock()
                         identified += 1
@@ -1296,13 +1476,51 @@ enum PosterBoardLocal {
         return nil
     }
 
-    /// Content-based identity check: a PosterBoard container is the one that
-    /// holds the `Library/Application Support/PRBPosterExtensionDataStore`
-    /// store directory. The old getxattr-based check (`com.apple.
-    /// containermanager.identifier`) never succeeds on a real 27.2 device,
-    /// so every candidate — including the known-good tunnel container —
-    /// was rejected. We never use getxattr again.
+    /// What a candidate container's own metadata says it belongs to.
+    ///
+    /// Three cases on purpose: a container whose plist is readable and names
+    /// another app is *proven* not to be ours, while one whose plist cannot be
+    /// read is merely unproven — the store directory is then the only evidence
+    /// available, and treating the two the same is what lets a wrong container
+    /// through.
+    private enum ContainerIdentity {
+        /// The metadata names PosterBoard.
+        case posterBoard
+        /// The metadata names a different app.
+        case other
+        /// The metadata plist is missing or unreadable.
+        case unidentified
+    }
+
+    private static func containerIdentity(at path: String) -> ContainerIdentity {
+        guard let identifier = containerIdentifier(at: path) else { return .unidentified }
+        return identifier == bundleID ? .posterBoard : .other
+    }
+
+    /// Whether `path` is PosterBoard's data container.
+    ///
+    /// The container's own metadata (`MCMMetadataIdentifier`) is the authority:
+    /// it is what the container manager itself uses, it is readable through the
+    /// same extension the enumeration already holds, and unlike the old
+    /// `getxattr` name it does not depend on a 27.2 attribute rename. The store
+    /// directory stays as the second opinion for a container whose plist the
+    /// system will not hand over — but it can no longer override a plist that
+    /// names a different app, which is the case that mattered: any app can
+    /// contain a folder called `PRBPosterExtensionDataStore`, and only one
+    /// container may be written to.
     private static func isPosterBoardContainer(atPath path: String) -> Bool {
+        switch containerIdentity(at: path) {
+        case .posterBoard:
+            return true
+        case .other:
+            return false
+        case .unidentified:
+            return hasStoreDirectory(atPath: path)
+        }
+    }
+
+    /// The content check on its own: the container holds the store directory.
+    private static func hasStoreDirectory(atPath path: String) -> Bool {
         let storePath = path + "/Library/Application Support/" + PosterBoard.storeDirectoryName
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: storePath, isDirectory: &isDir) && isDir.boolValue

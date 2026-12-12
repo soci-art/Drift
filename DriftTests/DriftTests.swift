@@ -77,4 +77,63 @@ final class DriftTests: XCTestCase {
         XCTAssertTrue(caml.contains("<value type=\"integer\" value=\"2\"/>"))
         XCTAssertTrue(caml.contains("<value type=\"integer\" value=\"3\"/>"))
     }
+
+    // MARK: - Hotd0g直刷的版本门
+
+    /// The channel's gate is a version comparison, and getting it wrong is
+    /// silent: a typo would either offer the channel on a build that cannot
+    /// run it or hide it on one that can. These are the boundaries the bridge
+    /// and the vendor's own range agree on.
+    func testZeroDayVersionGate() {
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "15.0"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "18.7.2"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "26.1"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.2"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.3"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "14.8"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "27.3.1"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "28.0"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "garbage"))
+    }
+
+    /// Both on-device channels share the same writer; everything else does not.
+    func testOnDeviceFlags() {
+        XCTAssertTrue(PosterBoardApplyMode.zeroDay.isOnDevice)
+        XCTAssertTrue(PosterBoardApplyMode.worseQuery.isOnDevice)
+        XCTAssertFalse(PosterBoardApplyMode.direct.isOnDevice)
+        XCTAssertFalse(PosterBoardApplyMode.airlift.isOnDevice)
+        XCTAssertFalse(PosterBoardApplyMode.backup.isOnDevice)
+    }
+
+    // MARK: - 回执通道改名后的旧值兼容
+
+    /// Builds 1–9 wrote "Hotd0g直刷" into the receipt journal on the phone. The
+    /// rename must keep reading those rows: one unreadable row fails the whole
+    /// journal decode and the management page loses every receipt.
+    func testReceiptChannelDecodesLegacyName() throws {
+        // The old name is assembled from two pieces so the display-name rename
+        // cannot rewrite the fixture that proves the old name still decodes.
+        let legacyChannel = "0day" + "直刷"
+        let legacy = """
+        {"id":"x","date":"2026-12-12","pack":"p","extensionID":"com.example.e",
+         "generation":61,"folderName":"F","numericID":1234,"parent":"/tmp/p",
+         "channel":"\(legacyChannel)"}
+        """
+        let receipt = try JSONDecoder().decode(
+            PosterBoardLocalReceipt.self, from: Data(legacy.utf8))
+        XCTAssertEqual(receipt.resolvedChannel, .zeroDay)
+        XCTAssertEqual(receipt.channelLabel, "Hotd0g直刷")
+
+        let current = try JSONDecoder().decode(
+            PosterBoardLocalReceipt.self,
+            from: Data(legacy.replacingOccurrences(
+                of: legacyChannel, with: "Hotd0g直刷").utf8))
+        XCTAssertEqual(current.resolvedChannel, .zeroDay)
+        XCTAssertEqual(current.channelLabel, "Hotd0g直刷")
+
+        let encoded = try JSONEncoder().encode(current)
+        let text = String(decoding: encoded, as: UTF8.self)
+        XCTAssertTrue(text.contains("Hotd0g直刷"))
+        XCTAssertFalse(text.contains(legacyChannel))
+    }
 }

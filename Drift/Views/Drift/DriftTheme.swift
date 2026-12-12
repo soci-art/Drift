@@ -146,6 +146,9 @@ struct DriftPill: View {
         Text(text)
             .font(.caption.weight(.medium))
             .foregroundStyle(tint)
+            // Identity, never cross-fade (Grace, 2026-12-12): a pill
+            // whose text changes in place ghosted old over new.
+            .contentTransition(.identity)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(tint.opacity(0.12), in: Capsule())

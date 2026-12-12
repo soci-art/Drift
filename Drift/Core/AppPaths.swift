@@ -28,6 +28,18 @@ enum AppPaths {
     /// can be shared as a FILE instead of hand-selecting text in the log list.
     static let diagnostics = URL.documents.appendingPathComponent("diagnostics.txt")
 
+    /// `<Documents>/channel-journal.jsonl` — one JSON line per step of a
+    /// channel run (see `ChannelJournal`). Machine-readable on purpose: the
+    /// prose log stays the thing a person reads, this is the thing a reader
+    /// greps by step, path, errno and duration.
+    static let channelJournal = URL.documents.appendingPathComponent("channel-journal.jsonl")
+
+    /// `<Documents>/store-diagnostics.json` — the last PosterBoard store
+    /// snapshot captured by a run: generations, descriptors, the store
+    /// database's own version and row counts, and the preferences file's keys.
+    /// Written by `StoreDiagnostics`, carried in the log package.
+    static let storeDiagnostics = URL.documents.appendingPathComponent("store-diagnostics.json")
+
     /// `<Documents>/pairingfile.plist` — the imported pairing file.
     /// minimuxer reads it from Documents too, so this is the canonical location.
     ///
@@ -68,26 +80,6 @@ enum AppPaths {
     /// weakening the prune.
     static func baselineDir(udid: String) -> URL {
         URL.documents.appendingPathComponent("Baseline", conformingTo: .data)
-            .appendingPathComponent(udid, conformingTo: .data)
-    }
-
-    /// `<Documents>/PosterBoard/Incremental/<udid>/` — where the backup metadata
-    /// of a **previous whole-device backup** is dropped so a PosterBoard fetch
-    /// can run as an increment instead of a full backup.
-    ///
-    /// Why this exists at all: the device plans a backup from what the host's
-    /// `Manifest.db` says it already holds. An empty table means "nothing was
-    /// ever backed up", so the device plans the whole device — on a 256 GB iPhone
-    /// holding ~205 GiB, that plan (265.7 GB) is larger than the volume the backup
-    /// is written to, and `BackupAgent2` refuses with `MBErrorDomain/105` before
-    /// a single byte moves. No amount of freeing space fixes that, because the
-    /// two numbers are the same volume. Given the real manifest, the device plans
-    /// only the difference and the same 35 GB is plenty.
-    ///
-    /// Read-only input: `PosterBoardBackup` copies the three files into its own
-    /// scratch tree, so what the user dropped here survives a failed run.
-    static func posterBoardIncrementalDir(udid: String) -> URL {
-        URL.documents.appendingPathComponent("PosterBoard/Incremental", conformingTo: .data)
             .appendingPathComponent(udid, conformingTo: .data)
     }
 

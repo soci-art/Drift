@@ -105,3 +105,63 @@ logic returning the chosen identifier instead of only checking it. The
 `worse_query.m` core itself remains the forcequitOS/worse_query upstream copy
 described in `WorseQuery/README.md`. Drift is AGPL-3.0, compatible with these
 GPL-3.0 sources.
+
+Sandbox escape behind Hotd0g直刷 — derived from hotd0g
+----------------------------------------------------
+The VoiceShortcuts sandbox escape behind the Hotd0g直刷 channel is derived
+from the hotd0g proof of concept:
+
+  Project:  hotd0g
+  Author:   Simon Münch (lostfnm)
+  Source:   https://github.com/lostfnm/hotd0g
+  Path:     Hotd0g/Sources/Hotd0g/ (derived from
+            poc/hotd0g/Hotd0gShim.m)
+  License:  GNU General Public License v3.0
+
+`Hotd0g` is not a verbatim copy: it keeps the two measured pieces the
+escape depends on — the `com.apple.siri.VoiceShortcuts.xpc` handshake with
+the three-argument `resolveBookmarkData:completion:` reply block, and the
+bookmark TOC rebuild that replaces the `fp:` FileProvider identifier
+(record key 0x2070, type 0x0101) — plus the PhotosFileProvider relative
+traversal that turns them into a scope for a path this app cannot stat.
+What is not carried over: the browser, file reader, inode sweep, provider
+probes and UI of the PoC. The policy around the escape (version gate,
+runtime probe, channel wording) is Drift's own and lives in
+`Drift/Core/ZeroDayEscape.swift`.
+
+Attribution in the app: the Hotd0g直刷 method card and the settings block
+name the chain, and the method's summary line states that it depends on a
+published 0-day. Drift is AGPL-3.0, compatible with the GPL-3.0 source here.
+
+Connection ladder — informed by WCLab
+------------------------------------
+`Hotd0g/Sources/Hotd0g/hotd0g.m`'s connection layer (the `HDStrategy` ladder:
+plain / `NSXPCConnectionPrivileged` × system protocol / local 3-arg / local
+2-arg, the per-strategy retries that give the on-demand daemon time to start,
+and the iCloud Drive carrier bootstrap) follows the measurements published in:
+
+  Project:  WCLab
+  Author:   huami1314
+  Source:   https://github.com/huami1314/WCLab
+  Path:     Sources/Core/WCHotd0g.m
+  License:  GNU General Public License v3.0
+
+No source file was copied; the code here is Drift's own, written against the
+behaviour WCLab documents (reply-block arity differs across builds; 4097/4099 at
+first contact is the on-demand daemon starting; the carrier blob must come from
+a FileProvider-managed bookmark, i.e. iCloud Drive). Drift is AGPL-3.0,
+compatible with the GPL-3.0 source this note credits.
+
+Signing diagnostics — informed by AirBeep
+-----------------------------------------
+`hd_signing()` (bundle id / `application-identifier` / team / Siri entitlement /
+embedded-profile check, and the "does the app id match the bundle id" verdict)
+follows the diagnostic AirBeep added in 3.0.2:
+
+  Project:  AirBeep
+  Author:   LinkPass888
+  Source:   https://github.com/LinkPass888/AirBeep
+  Path:     airbeep/Exploit/Hotd0gShim.m (hd_signing_info)
+  License:  GNU General Public License v3.0
+
+Drift is AGPL-3.0, compatible with the GPL-3.0 source this note credits.

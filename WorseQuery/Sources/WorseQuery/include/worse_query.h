@@ -39,9 +39,15 @@
 /// `create_dir` skips the existence check for a path the caller is about to
 /// create.
 ///
+/// `Library/Caches` is moved aside for the duration of the query and put back
+/// afterwards, so nothing else in the group loses its caches. A group whose
+/// Caches could not be restored is reported as a failure, not left broken
+/// silently.
+///
 /// Returns a positive handle on success, or one of the negative codes the
 /// Swift wrapper maps to a message (-1 group unavailable, -2 symbols missing,
-/// -3 query, -4 symlink, -5 rejected, -6 no extension, -255 target missing).
+/// -3 query, -4 Caches swap/restore failed, -5 rejected, -6 no extension,
+/// -255 target missing).
 int64_t worse_query(NSString *path, NSString *group, bool alt_flags, bool create_dir);
 
 /// Release a handle returned by `worse_query`. Safe to call only on a positive
