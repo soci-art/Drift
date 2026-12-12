@@ -249,12 +249,20 @@ struct DriftHomeView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        // No implicit animation on these two cards
+                        // (Grace, 2026-12-12 field video): switching
+                        // method cross-faded the header pill and its
+                        // sentence, old and new text overlapping for a
+                        // frame — a visible flicker at the card's top
+                        // left. Content swaps instantly instead.
                         headerCard
+                            .transaction { $0.animation = nil }
                         tutorialEntryCard
                         if updateChecker.updateAvailable, let latest = updateChecker.latest {
                             updateHintCard(latest)
                         }
                         judgeCard
+                            .transaction { $0.animation = nil }
                         actionFrame
                         activationCard
                         // Collection #289 (Grace, 2026-11-13): no log
