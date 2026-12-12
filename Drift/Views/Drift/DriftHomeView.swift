@@ -371,6 +371,7 @@ struct DriftHomeView: View {
             Text(headerStatus.subtitle)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .contentTransition(.identity)
             if headerStatus.pick != .local, !localReady, !kernelReady {
                 Text(InstallEnvironment.localReason(version: localVersion,
                                                     build: localBuild))
@@ -509,7 +510,14 @@ struct DriftHomeView: View {
                 session.noticeText = option?.reason
                 return
             }
-            manualPickRaw = pick == .auto ? nil : pick.rawValue
+            // No animation transaction on the pick change (Grace,
+            // 2026-12-12): the default cross-fade ghosted the header
+            // card's text on every switch, and a .transaction(nil)
+            // on the cards alone did not stop it (build 11 field
+            // video) — the change itself must not animate.
+            withTransaction(Transaction(animation: nil)) {
+                manualPickRaw = pick == .auto ? nil : pick.rawValue
+            }
             statusLine = nil
             if pick == .zeroDay {
                 // The channel's premise is a probe, and this is the moment the
