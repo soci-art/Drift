@@ -348,15 +348,17 @@ static NSString *HDRawXPCState(NSString *name) {
     HDXPCSetHandlerFn setHandler = HD_SYMBOL(HDXPCSetHandlerFn, "xpc_connection_set_event_handler");
     HDXPCResumeFn resume = HD_SYMBOL(HDXPCResumeFn, "xpc_connection_resume");
     HDXPCCancelFn cancel = HD_SYMBOL(HDXPCCancelFn, "xpc_connection_cancel");
-    HDXPCSendFn send = HD_SYMBOL(HDXPCSendFn, "xpc_connection_send_message_with_reply");
-    HDXPCDictCreateFn dictionaryCreate = HD_SYMBOL(HDXPCDictCreateFn, "xpc_dictionary_create");
-    HDXPCDictSetStringFn dictionarySetString =
-        HD_SYMBOL(HDXPCDictSetStringFn, "xpc_dictionary_set_string");
+    typedef pid_t (*HDPidFn)(xpc_connection_t);
+    HDPidFn pidOf = HD_SYMBOL(HDPidFn, "xpc_connection_get_pid");
     if (!create || !setHandler || !resume) return @"symbol-missing";
 
     xpc_connection_t connection = create(name.UTF8String, NULL, 0);
     if (!connection) return @"create-failed";
 
+    // Nothing is sent on purpose. The question is only whether launchd hands
+    // out a connection that stays up; an empty dictionary is not something this
+    // daemon can answer, and a peer that closes the connection because of it
+    // would read exactly like a service that never started.
     __block NSString *state = @"quiet";
     dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
     setHandler(connection, ^(xpc_object_t event) {
@@ -369,54 +371,17 @@ static NSString *HDRawXPCState(NSString *name) {
         dispatch_semaphore_signal(semaphore);
     });
     resume(connection);
-
-    // An empty message is what makes launchd actually run an on-demand job;
-    // the daemon will not recognise it, and that is fine — the state we are
-    // after is the connection's, not a reply's.
-    if (send && dictionaryCreate) {
-        xpc_object_t message = dictionaryCreate(NULL, NULL, 0);
-        if (message && dictionarySetString) dictionarySetString(message, "probe", "drift");
-        if (message) {
-            send(connection, message, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-                 ^(xpc_object_t reply) {
-                     if (reply == XPC_ERROR_CONNECTION_INVALID) state = @"reply-invalid";
-                     else if (xpc_get_type(reply) == XPC_TYPE_ERROR) state = @"reply-error";
-                     else state = @"reply";
-                     dispatch_semaphore_signal(semaphore);
-                 });
-        }
-    }
     dispatch_semaphore_wait(semaphore,
-                            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+                            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)));
+    NSString *result = state;
+    if ([result isEqualToString:@"quiet"] && pidOf) {
+        pid_t pid = pidOf(connection);
+        // A live peer has a pid; 0 means launchd accepted the connection but no
+        // process is behind it yet, which is the spawn failure we are hunting.
+        result = pid > 0 ? [NSString stringWithFormat:@"quiet(pid %d)", pid] : @"quiet(no pid)";
+    }
     if (cancel) cancel(connection);
-    return state;
-}
-
-/// `bootstrap_look_up` and the `bootstrap_port` global, resolved at runtime.
-///
-/// Both are public libSystem symbols, but the header (`servers/bootstrap.h`)
-/// and these two names have been drifting in and out of the SDK headers for
-/// years; dlsym answers the same question with no header dependency, and a
-/// missing symbol is reported instead of failing the build.
-typedef kern_return_t (*HDLookupFn)(mach_port_t, const char *, mach_port_t *);
-
-static HDLookupFn HDLookup(void) {
-    static HDLookupFn function;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        function = (HDLookupFn)dlsym(RTLD_DEFAULT, "bootstrap_look_up");
-    });
-    return function;
-}
-
-static mach_port_t HDBootstrapPort(void) {
-    static mach_port_t port;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        mach_port_t *symbol = (mach_port_t *)dlsym(RTLD_DEFAULT, "bootstrap_port");
-        port = symbol ? *symbol : MACH_PORT_NULL;
-    });
-    return port;
+    return result;
 }
 
 /// Can this process reach the mach service at all, per service name?
@@ -430,7 +395,14 @@ static mach_port_t HDBootstrapPort(void) {
 /// Deliberately not `xpc_connection_create_mach_service`: that symbol is marked
 /// unavailable on iOS in the SDK. The port lookup answers the same question
 /// without creating a connection or sending anything.
+static NSDictionary<NSString *, id> *gReachability = nil;
+
 NSDictionary<NSString *, id> *hd_reachability(void) {
+    // Cached: the probe calls it before any NSXPC attempt and the log's failure
+    // path asks again. Answering twice would spend another 1.2 s per name, and
+    // the second answer would describe a daemon the first probe may have
+    // disturbed — the first reading is the honest one.
+    if (gReachability) return gReachability;
     NSArray<NSString *> *names = @[
         @"com.apple.siri.VoiceShortcuts.xpc",
         @"com.apple.siri.VoiceShortcuts",
@@ -468,13 +440,20 @@ NSDictionary<NSString *, id> *hd_reachability(void) {
         [rows addObject:@{ @"name": name, @"state": state, @"code": @(code),
                            @"raw": raw }];
     }
-    return @{ @"ok": @YES, @"services": rows };
+    gReachability = @{ @"ok": @YES, @"services": rows };
+    return gReachability;
 }
 
 NSDictionary<NSString *, id> *hd_probe(void) {
     NSDate *startDate = [NSDate date];
     NSMutableArray<NSDictionary *> *attempts = [NSMutableArray array];
     NSDictionary<NSString *, id> *last = nil;
+
+    // Ask the reachability question first, on a daemon that has not seen an
+    // NSXPC connection from this process yet: the raw reading is only honest
+    // before the attempts below start tearing connections down.
+    NSDictionary<NSString *, id> *reachability = hd_reachability();
+
 
     // Two attempts: the default connection first, then the privileged option.
     // A cold `siriactionsd` is launched on demand and the first connection can
@@ -521,6 +500,7 @@ NSDictionary<NSString *, id> *hd_probe(void) {
         out[@"route"] = grant[@"route"] ?: @"";
         out[@"ms"] = @([[NSDate date] timeIntervalSinceDate:startDate] * 1000);
         out[@"attempts"] = attempts;
+        out[@"reachability"] = reachability[@"services"] ?: @[];
         if (![grant[@"ok"] boolValue]) {
             out[@"ok"] = @NO;
             out[@"error"] = grant[@"error"] ?: @"授权失败";
@@ -533,6 +513,7 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     out[@"stage"] = @"connect";
     out[@"ms"] = @([[NSDate date] timeIntervalSinceDate:startDate] * 1000);
     out[@"attempts"] = attempts;
+    out[@"reachability"] = reachability[@"services"] ?: @[];
     return out;
 }
 
