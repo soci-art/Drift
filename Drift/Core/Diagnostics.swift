@@ -53,6 +53,10 @@ enum Diagnostics {
             report.ok ? report.summary : "\(report.summary) — \(report.detail)"
         } ?? "本进程还没探测"
         lines.append("  0day直刷: \(zeroDayRange)；探测: \(zeroDayProbe)")
+        // The signing facts, always: a re-signed build whose bundle id is not its
+        // App ID is the first suspect when the system service refuses, and this
+        // line is what tells the two apart without another round trip.
+        lines.append("  签名: \(ZeroDayEscape.signing().summary)")
         let tunnelReady = await TunnelMonitor.shared.status == .ready
         let judged = DriftJudge.judge(identity: identity,
                                       selection: PosterBoardSelection(),

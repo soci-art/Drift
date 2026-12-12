@@ -69,6 +69,97 @@ static hd_release_fn HDRelease(void) {
     return fn;
 }
 
+#pragma mark - code signature
+
+/// How this process was actually signed, and whether the embedded profile knows
+/// about Siri. Diagnostic only: hotd0g needs no entitlement of its own, but when
+/// a connection is refused the first thing to rule out is a re-signed build whose
+/// `application-identifier` no longer matches its bundle id.
+///
+/// The check worth reading is `matchesBundle`: a sideload tool that renames the
+/// bundle id without the matching App ID leaves an application-identifier that
+/// points at a different app, and system services compare that.
+NSDictionary<NSString *, id> *hd_signing(void) {
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+
+    void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW);
+    CFTypeRef (*createFromSelf)(CFAllocatorRef) =
+        security ? (CFTypeRef (*)(CFAllocatorRef))dlsym(security, "SecTaskCreateFromSelf") : NULL;
+    CFTypeRef (*copyValue)(CFTypeRef, CFStringRef, CFTypeRef *) =
+        security ? (CFTypeRef (*)(CFTypeRef, CFStringRef, CFTypeRef *))dlsym(security,
+            "SecTaskCopyValueForEntitlement") : NULL;
+
+    NSString *siri = @"unknown";
+    NSString *team = @"";
+    NSString *appID = @"";
+    if (createFromSelf && copyValue) {
+        CFTypeRef task = createFromSelf(kCFAllocatorDefault);
+        if (task) {
+            CFTypeRef siriValue = copyValue(task, CFSTR("com.apple.developer.siri"), NULL);
+            if (!siriValue) {
+                siri = @"absent";
+            } else {
+                BOOL enabled = YES;
+                if ([(__bridge id)siriValue isKindOfClass:[NSNumber class]]) {
+                    enabled = [(__bridge id)siriValue boolValue];
+                }
+                siri = enabled ? @"present" : @"absent";
+                CFRelease(siriValue);
+            }
+            CFTypeRef teamValue = copyValue(task, CFSTR("com.apple.developer.team-identifier"), NULL);
+            if (teamValue) {
+                if ([(__bridge id)teamValue isKindOfClass:[NSString class]]) {
+                    team = [NSString stringWithString:(__bridge NSString *)teamValue];
+                }
+                CFRelease(teamValue);
+            }
+            CFTypeRef appValue = copyValue(task, CFSTR("application-identifier"), NULL);
+            if (appValue) {
+                if ([(__bridge id)appValue isKindOfClass:[NSString class]]) {
+                    appID = [NSString stringWithString:(__bridge NSString *)appValue];
+                }
+                CFRelease(appValue);
+            }
+            CFRelease(task);
+        }
+    }
+
+    // The embedded profile is a CMS blob whose plist payload is plain text, so a
+    // byte search is enough to tell whether the profile carries the entitlement.
+    NSString *profilePath = [[[NSBundle mainBundle] bundlePath]
+        stringByAppendingPathComponent:@"embedded.mobileprovision"];
+    NSData *profile = [NSData dataWithContentsOfFile:profilePath];
+    BOOL profileHasSiri = NO;
+    if (profile.length) {
+        NSData *needle = [@"com.apple.developer.siri" dataUsingEncoding:NSUTF8StringEncoding];
+        profileHasSiri = [profile rangeOfData:needle options:0
+                                       range:NSMakeRange(0, profile.length)].location != NSNotFound;
+    }
+
+    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier ?: @"";
+    BOOL matches = appID.length > 0 && bundleID.length > 0
+        && ([appID isEqualToString:bundleID]
+            || [appID hasSuffix:[@"." stringByAppendingString:bundleID]]);
+
+    info[@"bundleIdentifier"] = bundleID;
+    info[@"applicationIdentifier"] = appID;
+    info[@"teamIdentifier"] = team;
+    info[@"siriEntitlement"] = siri;
+    info[@"profilePresent"] = @(profile.length > 0);
+    info[@"profileHasSiri"] = @(profileHasSiri);
+    info[@"matchesBundle"] = @(matches);
+    info[@"summary"] = [NSString stringWithFormat:
+        @"bundle=%@ appid=%@ team=%@ siri=%@ profile=%@ siriInProfile=%@ 匹配=%@",
+        bundleID.length ? bundleID : @"-",
+        appID.length ? appID : @"-",
+        team.length ? team : @"-",
+        siri,
+        profile.length ? @"yes" : @"no",
+        profileHasSiri ? @"yes" : @"no",
+        matches ? @"yes" : @"no"];
+    return info;
+}
+
 #pragma mark - the daemon's protocol
 
 /// `resolveBookmarkData:completion:` replies with a wrapper and an error — but

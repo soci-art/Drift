@@ -64,6 +64,37 @@ enum ZeroDayEscape {
         }
     }
 
+    /// How this build was signed, as the bridge reads it.
+    ///
+    /// The decisive field is `matchesBundle`: a re-signed build whose bundle id
+    /// is not the certificate's App ID carries an `application-identifier` that
+    /// points somewhere else, and that is enough for a system service to refuse
+    /// the connection before any bookmark is even mentioned.
+    struct Signing: Sendable {
+        let bundleID: String
+        let appIdentifier: String
+        let team: String
+        let siri: String
+        let profilePresent: Bool
+        let profileHasSiri: Bool
+        let matchesBundle: Bool
+        let summary: String
+    }
+
+    static func signing() -> Signing {
+        let raw = hd_signing()
+        func text(_ key: String) -> String { (raw[key] as? String) ?? "" }
+        func flag(_ key: String) -> Bool { (raw[key] as? NSNumber)?.boolValue ?? false }
+        return Signing(bundleID: text("bundleIdentifier"),
+                       appIdentifier: text("applicationIdentifier"),
+                       team: text("teamIdentifier"),
+                       siri: text("siriEntitlement"),
+                       profilePresent: flag("profilePresent"),
+                       profileHasSiri: flag("profileHasSiri"),
+                       matchesBundle: flag("matchesBundle"),
+                       summary: text("summary"))
+    }
+
     enum Failure: LocalizedError {
         /// The running system is outside the published range.
         case unsupportedSystem(String)
@@ -261,6 +292,14 @@ enum ZeroDayEscape {
         }
         if let path = raw["resolvedPath"] as? String, !path.isEmpty {
             extra["resolved"] = path
+        }
+        let signing = ZeroDayEscape.signing()
+        extra["signing"] = signing.summary
+        if !signing.matchesBundle {
+            // Not a conclusion, but the first thing to fix before blaming the
+            // system: the app id this process carries is not the one its bundle
+            // id names.
+            detail += "；签名不匹配：\(signing.summary)（自签时把 bundle id 换成证书的 App ID 再签）"
         }
         if !ok {
             // The one fact a 4097 withholds: did launchd refuse the lookup, or

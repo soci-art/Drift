@@ -151,3 +151,17 @@ behaviour WCLab documents (reply-block arity differs across builds; 4097/4099 at
 first contact is the on-demand daemon starting; the carrier blob must come from
 a FileProvider-managed bookmark, i.e. iCloud Drive). Drift is AGPL-3.0,
 compatible with the GPL-3.0 source this note credits.
+
+Signing diagnostics — informed by AirBeep
+-----------------------------------------
+`hd_signing()` (bundle id / `application-identifier` / team / Siri entitlement /
+embedded-profile check, and the "does the app id match the bundle id" verdict)
+follows the diagnostic AirBeep added in 3.0.2:
+
+  Project:  AirBeep
+  Author:   LinkPass888
+  Source:   https://github.com/LinkPass888/AirBeep
+  Path:     airbeep/Exploit/Hotd0gShim.m (hd_signing_info)
+  License:  GNU General Public License v3.0
+
+Drift is AGPL-3.0, compatible with the GPL-3.0 source this note credits.

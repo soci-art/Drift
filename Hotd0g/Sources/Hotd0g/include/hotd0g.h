@@ -62,6 +62,17 @@ void hd_disconnect(void);
 /// Keys: `ok`, `services` (array of `name`, `state`, `code`).
 NSDictionary<NSString *, id> *hd_reachability(void);
 
+/// How this process was signed: bundle id, `application-identifier`, team,
+/// the Siri entitlement, and whether the embedded profile carries it.
+///
+/// Diagnostic only — but the one thing worth reading here is `matchesBundle`: a
+/// re-signed build whose bundle id does not belong to its App ID is the first
+/// suspect when a system service refuses the connection.
+/// Keys: `bundleIdentifier`, `applicationIdentifier`, `teamIdentifier`,
+/// `siriEntitlement`, `profilePresent`, `profileHasSiri`, `matchesBundle`,
+/// `summary`.
+NSDictionary<NSString *, id> *hd_signing(void);
+
 /// Consume a sandbox extension for `path` (read-write) and return its handle.
 ///
 /// Two routes, picked by the path:
