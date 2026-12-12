@@ -30,18 +30,20 @@ enum AppVersion {
     /// "3.2.0 (51)" — the compact id form (announcement seen-keys).
     static var id: String { "\(marketing) (\(build))" }
 
-    /// Which release line this build belongs to (Grace, 2026-11-16:
-    /// the two lines check for updates separately, each on its own
-    /// line). Stamped at build time — the workflow sets DRIFT_CHANNEL
-    /// from the commit markers and project.yml defaults it to the
-    /// release line — and read back from the bundle's DriftChannel
-    /// key. Anything that is not exactly "nightly" is the release
-    /// line, so unstamped and older builds keep the historical
-    /// behaviour of watching the formal releases only.
-    enum Channel { case release, nightly }
+    /// Which release line this build belongs to (Grace, 2026-11-16;
+    /// three lines since 2026-12-13: each checks only its own line's
+    /// updates, never another's). Stamped at build time — the
+    /// workflow sets DRIFT_CHANNEL and project.yml defaults it to
+    /// the release line — and read back from the bundle's
+    /// DriftChannel key. Anything unrecognised is the release line,
+    /// so unstamped and older builds keep watching formal only.
+    enum Channel { case release, nightly, alpha }
 
     static var channel: Channel {
-        (Bundle.main.object(forInfoDictionaryKey: "DriftChannel") as? String) == "nightly"
-            ? .nightly : .release
+        switch Bundle.main.object(forInfoDictionaryKey: "DriftChannel") as? String {
+        case "nightly": return .nightly
+        case "alpha": return .alpha
+        default: return .release
+        }
     }
 }

@@ -63,10 +63,6 @@ final class AppUpdateChecker: ObservableObject {
     }
 
     @Published var latest: ReleaseInfo?
-    /// #339 (Grace, 2026-11-16): the newest nightly, fetched only
-    /// while the 预发行版更新 switch in Settings is on — a release
-    /// build otherwise never looks at the nightly line at all.
-    @Published var nightlyLatest: ReleaseInfo?
     @Published var checking = false
     @Published var checkError: String?
     @Published var downloadPhase: DownloadPhase = .idle
@@ -76,11 +72,6 @@ final class AppUpdateChecker: ObservableObject {
 
     static let releasesAPI = "https://api.github.com/repos/soci-art/Drift/releases/latest"
     static let latestPage = "https://github.com/soci-art/Drift/releases/latest"
-    /// The nightly line's fixed pre-release, fetched by tag: the
-    /// /latest endpoint above never returns a pre-release, which is
-    /// exactly why the two lines can share it no longer (Grace,
-    /// 2026-11-16 — each line checks on its own line now).
-    static let nightlyAPI = "https://api.github.com/repos/soci-art/Drift/releases/tags/nightly"
     /// Domestic accelerator prefix — verified working 2026-11-11.
     /// RE-VERIFY AND REPLACE AT EVERY RELEASE (Grace's rule).
     static let mirrorPrefix = "https://gh.86419753.xyz/"
@@ -109,25 +100,6 @@ final class AppUpdateChecker: ObservableObject {
         return latestBuild > currentBuild
     }
 
-    /// #339: the Settings switch's defaults key, shared with the
-    /// settings page's toggle. Default off — a release build checks
-    /// its own line only until the user turns this on.
-    static let nightlyOptInKey = "DriftCheckNightlyUpdates"
-
-    static var nightlyOptIn: Bool {
-        UserDefaults.standard.bool(forKey: nightlyOptInKey)
-    }
-
-    /// Whether the fetched nightly is newer than this install, by
-    /// the same version-then-build comparison as the formal check.
-    var nightlyUpdateAvailable: Bool {
-        guard let nightlyLatest else { return false }
-        let order = PosterBoard.compareVersion(nightlyLatest.version, currentVersion) ?? 0
-        if order != 0 { return order > 0 }
-        guard let nightlyBuild = nightlyLatest.build else { return false }
-        return nightlyBuild > currentBuild
-    }
-
     func autoCheck() async {
         guard !didAutoCheck else { return }
         didAutoCheck = true
@@ -140,14 +112,6 @@ final class AppUpdateChecker: ObservableObject {
         do {
             latest = try await Self.fetchLatest()
             checkError = nil
-            // #339: with the switch on, a release build also looks
-            // at the nightly line. Best-effort — a nightly fetch
-            // that fails stays quiet and simply offers nothing.
-            if AppVersion.channel == .release, Self.nightlyOptIn {
-                nightlyLatest = try? await Self.fetchNightly()
-            } else {
-                nightlyLatest = nil
-            }
         } catch {
             checkError = "没查到更新信息：网络不通，或者发行页暂时不可用。"
         }
@@ -156,12 +120,17 @@ final class AppUpdateChecker: ObservableObject {
     // MARK: - Check
 
     private static func fetchLatest() async throws -> ReleaseInfo {
-        // The two lines check separately (Grace, 2026-11-16): a
-        // nightly build only ever looks at the nightly pre-release,
-        // so a formal release can never be offered to it (and a
-        // nightly swap finally reaches its own users); a release
-        // build keeps the historical route below unchanged.
-        if AppVersion.channel == .nightly { return try await fetchNightly() }
+        // Each line checks only its own line (Grace, 2026-12-13):
+        // formal → formal, nightly → nightly, alpha → alpha. The
+        // #339 cross-line opt-in is deleted on every line.
+        switch AppVersion.channel {
+        case .nightly:
+            return try await fetchLine(tag: "nightly", stampName: "drift-nightly")
+        case .alpha:
+            return try await fetchLine(tag: "alpha", stampName: "drift-alpha")
+        case .release:
+            break
+        }
         // Three tiers (#310): her accelerator, the public domestic
         // accelerator, then direct — the API first, and the release
         // page as the last route (its redirect target carries the
@@ -198,22 +167,23 @@ final class AppUpdateChecker: ObservableObject {
            let assetURL = URL(string: download) else {
             throw URLError(.cannotParseResponse)
         }
+        let stamp = Self.releaseStamp(in: notes)
+        let stampedBuild = stamp.flatMap { $0.version == version ? $0.build : nil }
         return ReleaseInfo(version: version,
-                           build: Self.buildNumber(fromAssetName: name, version: version),
-                           notes: notes, dateLine: dateLine, assetName: name,
+                           build: stampedBuild ?? Self.buildNumber(fromAssetName: name, version: version),
+                           notes: Self.strippingReleaseStamp(notes), dateLine: dateLine, assetName: name,
                            assetSize: asset["size"] as? Int ?? 0, directURL: assetURL)
     }
 
-    // MARK: - Nightly line
-
-    /// The machine-readable stamp the workflow writes into the
-    /// nightly release body on every swap:
-    /// `<!-- drift-nightly: 3.3.0 83 -->` (version, then build). The
-    /// nightly asset name is fixed (Drift-unsigned.ipa) and carries
-    /// neither number, so this stamp is the only place a nightly
-    /// check can learn what the current nightly actually is.
-    nonisolated static func nightlyStamp(in body: String) -> (version: String, build: Int)? {
-        guard let start = body.range(of: "<!-- drift-nightly:"),
+    /// The machine-readable stamp the formal workflow appends to
+    /// the formal release body on every publish:
+    /// `<!-- drift-release: 3.4.3 9 -->` (version, then build). The
+    /// formal asset name stays build-less (Grace's rule), so this
+    /// stamp is the only place a formal check can learn what the
+    /// current formal build actually is — the same mechanism the
+    /// nightly and alpha lines already use.
+    nonisolated static func releaseStamp(in body: String) -> (version: String, build: Int)? {
+        guard let start = body.range(of: "<!-- drift-release:"),
               let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
         else { return nil }
         let parts = body[start.upperBound..<end.lowerBound]
@@ -222,70 +192,14 @@ final class AppUpdateChecker: ObservableObject {
         return (String(parts[0]), build)
     }
 
-    /// The nightly body with the stamp removed — what a human
+    /// The formal body with the stamp removed — what a human
     /// reader (the announcement) should see.
-    nonisolated static func strippingNightlyStamp(_ body: String) -> String {
-        guard let start = body.range(of: "<!-- drift-nightly:"),
+    nonisolated static func strippingReleaseStamp(_ body: String) -> String {
+        guard let start = body.range(of: "<!-- drift-release:"),
               let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
         else { return body }
         return (String(body[..<start.lowerBound]) + String(body[end.upperBound...]))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// The alpha body with the stamp removed — what a human
-    /// reader (the announcement) should see.
-    nonisolated static func strippingAlphaStamp(_ body: String) -> String {
-        guard let start = body.range(of: "<!-- drift-alpha:"),
-              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
-        else { return body }
-        return (String(body[..<start.lowerBound]) + String(body[end.upperBound...]))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func fetchNightly() async throws -> ReleaseInfo {
-        // The same three API tiers as the release line. There is no
-        // page fallback here: the version lives in the body stamp,
-        // which only the API returns.
-        if let info = try? await fetchNightlyViaAPI(base: mirrorPrefix) { return info }
-        if let info = try? await fetchNightlyViaAPI(base: secondMirrorPrefix) { return info }
-        return try await fetchNightlyViaAPI(base: "")
-    }
-
-    private static func fetchNightlyViaAPI(base: String) async throws -> ReleaseInfo {
-        guard let url = URL(string: base + nightlyAPI) else { throw URLError(.badURL) }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 12
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw URLError(.badServerResponse)
-        }
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard let tag = object?["tag_name"] as? String, tag == "nightly" else {
-            throw URLError(.cannotParseResponse)
-        }
-        let rawBody = object?["body"] as? String ?? ""
-        guard let stamp = nightlyStamp(in: rawBody) else {
-            throw URLError(.cannotParseResponse)
-        }
-        let assets = object?["assets"] as? [[String: Any]] ?? []
-        guard let asset = assets.first(where: { ($0["name"] as? String) == "Drift-unsigned.ipa" })
-                ?? assets.first(where: { ($0["name"] as? String)?.hasSuffix(".ipa") == true }),
-              let name = asset["name"] as? String,
-              let download = asset["browser_download_url"] as? String,
-              let assetURL = URL(string: download) else {
-            throw URLError(.cannotParseResponse)
-        }
-        // The nightly release was created once and is never
-        // republished, so its published_at is the creation date;
-        // the asset's updated_at is when this build actually landed.
-        let dateLine = (asset["updated_at"] as? String)
-            .flatMap(AppAnnouncement.dateLine(fromISO:))
-        return ReleaseInfo(version: stamp.version,
-                           build: stamp.build,
-                           notes: strippingNightlyStamp(rawBody),
-                           dateLine: dateLine, assetName: name,
-                           assetSize: asset["size"] as? Int ?? 0, directURL: assetURL)
     }
 
     /// The build segment of `Drift-<version>-<build>-unsigned.ipa`;
@@ -295,6 +209,71 @@ final class AppUpdateChecker: ObservableObject {
         guard name.hasPrefix(prefix), name.hasSuffix("-unsigned.ipa") else { return nil }
         let middle = name.dropFirst(prefix.count).dropLast("-unsigned.ipa".count)
         return Int(middle)
+    }
+
+    /// The nightly/alpha fixed pre-release, fetched by tag. The
+    /// version and build live in the body stamp
+    /// (`<!-- drift-nightly: 3.5.3 2 -->`), which only the API
+    /// returns, so there is no page fallback here.
+    private static func fetchLine(tag: String, stampName: String) async throws -> ReleaseInfo {
+        if let info = try? await fetchLineViaAPI(base: mirrorPrefix, tag: tag, stampName: stampName) { return info }
+        if let info = try? await fetchLineViaAPI(base: secondMirrorPrefix, tag: tag, stampName: stampName) { return info }
+        return try await fetchLineViaAPI(base: "", tag: tag, stampName: stampName)
+    }
+
+    private static func fetchLineViaAPI(base: String, tag: String, stampName: String) async throws -> ReleaseInfo {
+        let api = "https://api.github.com/repos/soci-art/Drift/releases/tags/\(tag)"
+        guard let url = URL(string: base + api) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let foundTag = object?["tag_name"] as? String, foundTag == tag else {
+            throw URLError(.cannotParseResponse)
+        }
+        let rawBody = object?["body"] as? String ?? ""
+        guard let stamp = lineStamp(in: rawBody, name: stampName) else {
+            throw URLError(.cannotParseResponse)
+        }
+        let assets = object?["assets"] as? [[String: Any]] ?? []
+        guard let asset = assets.first(where: {
+                  ($0["name"] as? String)?.hasPrefix("Drift-") == true
+                      && ($0["name"] as? String)?.hasSuffix("-unsigned.ipa") == true
+              }) ?? assets.first(where: { ($0["name"] as? String)?.hasSuffix(".ipa") == true }),
+              let name = asset["name"] as? String,
+              let download = asset["browser_download_url"] as? String,
+              let assetURL = URL(string: download) else {
+            throw URLError(.cannotParseResponse)
+        }
+        let dateLine = (asset["updated_at"] as? String)
+            .flatMap(AppAnnouncement.dateLine(fromISO:))
+        return ReleaseInfo(version: stamp.version,
+                           build: stamp.build,
+                           notes: strippingStamp(rawBody, name: stampName),
+                           dateLine: dateLine, assetName: name,
+                           assetSize: asset["size"] as? Int ?? 0, directURL: assetURL)
+    }
+
+    nonisolated static func lineStamp(in body: String, name: String) -> (version: String, build: Int)? {
+        guard let start = body.range(of: "<!-- \(name):"),
+              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
+        else { return nil }
+        let parts = body[start.upperBound..<end.lowerBound]
+            .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" })
+        guard parts.count == 2, let build = Int(parts[1]) else { return nil }
+        return (String(parts[0]), build)
+    }
+
+    nonisolated static func strippingStamp(_ body: String, name: String) -> String {
+        guard let start = body.range(of: "<!-- \(name):"),
+              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
+        else { return body }
+        return (String(body[..<start.lowerBound]) + String(body[end.upperBound...]))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func fetchViaPage() async throws -> ReleaseInfo {
@@ -360,18 +339,6 @@ final class AppUpdateChecker: ObservableObject {
                                  totalBytes: Int64(latest.assetSize))
         routeNote = ""
         Task { await download(latest) }
-    }
-
-    /// #339: the nightly offer downloads through the same tiers and
-    /// progress as the formal one — only the ReleaseInfo differs.
-    func startNightlyDownload() {
-        guard let nightlyLatest, nightlyUpdateAvailable else { return }
-        if case .working = downloadPhase { return }
-        downloadPhase = .working(fraction: nightlyLatest.assetSize > 0 ? 0 : nil,
-                                 downloadedBytes: 0,
-                                 totalBytes: Int64(nightlyLatest.assetSize))
-        routeNote = ""
-        Task { await download(nightlyLatest) }
     }
 
     private func download(_ info: ReleaseInfo) async {

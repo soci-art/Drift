@@ -119,7 +119,7 @@ enum PosterBoardManagement {
     /// 本机直刷 stays first while it is usable: it is the older route and the
     /// one most receipts come from. Hotd0g直刷 takes over when it is not — the
     /// bands where `worse_query` is out of range or sealed by the signing are
-    /// exactly the bands the 0day channel covers. Both write the same store, so
+    /// exactly the bands the hotd0g channel covers. Both write the same store, so
     /// a receipt from either channel can be listed and deleted through either
     /// escape; the receipt's own channel only decides the label.
     static func onDeviceEscapes() -> [any StoreEscape] {

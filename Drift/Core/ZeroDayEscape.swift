@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Hotd0g
 
-/// 0day直刷's escape: the hotd0g chain, driven from inside this app.
+/// Hotd0g直刷's escape: the hotd0g chain, driven from inside this app.
 ///
 /// ## What it is
 ///
@@ -21,7 +21,7 @@ import Hotd0g
 ///  * a version gate, so an obviously-patched system is refused before any
 ///    attempt;
 ///  * a cached **runtime probe** — connect, then one real grant on the
-///    containers root — because a version number cannot prove a 0day is still
+///    containers root — because a version number cannot prove a hotd0g is still
 ///    there (a Rapid Security Response patches the component and leaves the
 ///    version alone);
 ///  * the error wording, so a failed handshake reads as the layer that failed
@@ -32,7 +32,7 @@ import Hotd0g
 /// It is not a jailbreak and it adds no entitlement: the escape runs as
 /// `mobile`, exactly as this app does, and every write still goes through the
 /// same store layout and the same activation step as 本机直刷. It is also not
-/// stable — a 0day is a countdown — which is why nothing caches "available"
+/// stable — a hotd0g is a countdown — which is why nothing caches "available"
 /// across a failure and why the channel re-probes immediately before writing.
 enum ZeroDayEscape {
     /// The mach service the chain talks to.
@@ -116,7 +116,7 @@ enum ZeroDayEscape {
         var errorDescription: String? {
             switch self {
             case .unsupportedSystem(let version):
-                return "0day直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
+                return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
                     + (version.isEmpty ? "未知系统" : "iOS \(version)") + "。"
                     + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
             case .probeFailed(let report):
@@ -136,9 +136,9 @@ enum ZeroDayEscape {
                     hint = "这条通道依赖 VoiceShortcuts 的越权解析；探测失败就不会再往下写，"
                         + "也不会自动改走别的通道。"
                 }
-                return "0day直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
+                return "Hotd0g直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
             case .refused(let stage, let message):
-                return "0day直刷授权失败（\(stage)）：\(message)"
+                return "Hotd0g直刷授权失败（\(stage)）：\(message)"
             }
         }
     }
@@ -152,6 +152,14 @@ enum ZeroDayEscape {
     /// would tear down each other's socket mid-handshake.
     private static let probeLock = NSLock()
     private static var cachedReport: Report?
+    /// When the chain last proved itself (probe or grant). A failure right
+    /// after a flash/delete is usually launchd throttling the on-demand
+    /// service, not the channel dying — Grace's field report (2026-12-13):
+    /// status flipped 可用→不可用 after successful operations. Within this
+    /// window a failure is logged and recovery is scheduled, but the
+    /// displayed verdict stays 可用.
+    private static var lastOkDate: Date?
+    private static let stickyOkWindow: TimeInterval = 300
     private static var loggerInstalled = false
     /// True while a selection-triggered probe is running, so the method row can
     /// say 探测中 instead of showing the previous verdict as if it were current.
@@ -206,11 +214,11 @@ enum ZeroDayEscape {
     /// for the judgement card, the engine's check and the row's disabled state.
     static var unavailableReason: String {
         if !isSupportedOnThisDevice {
-            return "0day直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
+            return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
                 + "这台设备报告的是 iOS \(processVersion)。"
         }
         if let report = lastReport, !report.ok {
-            return "0day直刷的探测没通过（\(report.stage)）：\(report.detail)"
+            return "Hotd0g直刷的探测没通过（\(report.stage)）：\(report.detail)"
         }
         return ""
     }
@@ -283,7 +291,7 @@ enum ZeroDayEscape {
             let passed = cachedReport?.ok ?? false
             lock.unlock()
             guard !passed else { return }
-            let line = "0day 探测：失败后自动重试一次（第 \(recoveryAttempts) 轮）"
+            let line = "Hotd0g 探测：失败后自动重试一次（第 \(recoveryAttempts) 轮）"
             log?(line)
             AppLog.write(line)
             _ = probe(force: true) { message in log?(message) }
@@ -315,7 +323,7 @@ enum ZeroDayEscape {
             let window = cached.ok ? recentSuccessWindow : recentFailureWindow
             if age < window {
                 lock.unlock()
-                let line = "0day 探测：沿用 \(Int(age)) 秒前的结论（\(cached.ok ? "可用" : "不可用")）"
+                let line = "Hotd0g 探测：沿用 \(Int(age)) 秒前的结论（\(cached.ok ? "可用" : "不可用")）"
                 log?(line)
                 AppLog.write(line)
                 return cached
@@ -398,14 +406,24 @@ enum ZeroDayEscape {
         report.strategy = (raw["strategy"] as? NSNumber)?.intValue
         report.arity = (raw["replyArity"] as? NSNumber)?.intValue
         lock.lock()
-        cachedReport = report
+        if ok {
+            lastOkDate = report.date
+            cachedReport = report
+        } else if let lastOk = lastOkDate,
+                  report.date.timeIntervalSince(lastOk) < stickyOkWindow,
+                  cachedReport?.ok == true {
+            // Keep the 可用 verdict; the failure still logs below and the
+            // recovery probe re-checks once the throttle lifts.
+        } else {
+            cachedReport = report
+        }
         lock.unlock()
 
         if !ok { scheduleRecoveryIfNeeded(log: log) }
-        let line = "0day 探测：\(report.summary)"
+        let line = "Hotd0g 探测：\(report.summary)"
         log?(line)
         AppLog.write(line)
-        ChannelJournal.shared.record(channel: "0day直刷", step: "probe",
+        ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "probe",
                                      path: "/private/var/mobile/Containers",
                                      detail: detail,
                                      milliseconds: milliseconds,
@@ -486,8 +504,8 @@ enum ZeroDayEscape {
         // it is the difference between "the service is down so nothing works"
         // and "the service is down so new paths wait, old ones do not".
         if let stored = SandboxTokenStore.restore(path: path) {
-            AppLog.write("0day：复用已存令牌 path=\(path) → handle \(stored)")
-            ChannelJournal.shared.record(channel: "0day直刷", step: "grant", path: path,
+            AppLog.write("Hotd0g：复用已存令牌 path=\(path) → handle \(stored)")
+            ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant", path: path,
                                          detail: "复用已存令牌 handle \(stored)",
                                          milliseconds: 0,
                                          extra: ["route": "stored-token"])
@@ -506,7 +524,7 @@ enum ZeroDayEscape {
 
         guard (raw["ok"] as? NSNumber)?.boolValue ?? false, handle > 0 else {
             let message = (raw["error"] as? String) ?? "没有拿到扩展句柄"
-            ChannelJournal.shared.record(channel: "0day直刷", step: "grant",
+            ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant",
                                          path: path,
                                          detail: "\(stage)：\(message)",
                                          milliseconds: milliseconds,
@@ -519,9 +537,12 @@ enum ZeroDayEscape {
             // through `probe(force: true)`, which the channel runs at the head
             // of every apply anyway.
             lock.lock()
-            cachedReport = Report(ok: false, stage: stage, detail: message,
-                                  tokenClass: "none", entries: -1,
-                                  milliseconds: milliseconds, date: Date())
+            if !(cachedReport?.ok == true
+                 && lastOkDate.map({ Date().timeIntervalSince($0) < stickyOkWindow }) == true) {
+                cachedReport = Report(ok: false, stage: stage, detail: message,
+                                      tokenClass: "none", entries: -1,
+                                      milliseconds: milliseconds, date: Date())
+            }
             lock.unlock()
             // A grant that failed at the transport level leaves a connection
             // that will never answer again; drop it so the next run's probe
@@ -532,7 +553,7 @@ enum ZeroDayEscape {
             throw Failure.refused(stage: stage, message: message)
         }
 
-        ChannelJournal.shared.record(channel: "0day直刷", step: "grant",
+        ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant",
                                      path: path,
                                      detail: "handle \(handle) · \(tokenClass) · \(route)",
                                      milliseconds: milliseconds,
@@ -546,6 +567,7 @@ enum ZeroDayEscape {
         // successful flash — the exact inversion the field report found.
         let entryCount = (raw["entries"] as? NSNumber)?.intValue ?? -1
         lock.lock()
+        lastOkDate = Date()
         cachedReport = Report(ok: true, stage: "grant",
                               detail: "handle \(handle) · \(tokenClass) · \(route)",
                               tokenClass: tokenClass, entries: entryCount,
@@ -558,7 +580,7 @@ enum ZeroDayEscape {
         // a later launch can then reach the same path even if `siriactionsd` has
         // stopped answering by then.
         let stored = SandboxTokenStore.remember(path: path)
-        AppLog.write("0day：consume path=\(path) route=\(route) → handle \(handle)"
+        AppLog.write("Hotd0g：consume path=\(path) route=\(route) → handle \(handle)"
                      + (stored ? " · 已存令牌" : " · 未能存令牌"))
         return handle
     }

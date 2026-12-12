@@ -7,14 +7,14 @@ import Foundation
 /// its own write path and its own way of making the wallpaper visible, and a
 /// failure in one never borrows another.
 ///
-///  - `.zeroDay` — 0day直刷. Writes through the hotd0g sandbox escape inside
+///  - `.zeroDay` — Hotd0g直刷. Writes through the hotd0g sandbox escape inside
 ///    this app: no pairing record, no tunnel, no kernel chain and no usable App
 ///    Group. It covers iOS 15.0 – 27.3, which is wider than `worse_query`'s
 ///    range, and it is the only on-device route on the bands where the signing
 ///    or the system version seals `worse_query`. The write itself is the same
 ///    one `.worseQuery` performs (`PosterBoardLocal`), with the escape passed
 ///    in; the activation step is the same too. What it adds is a runtime probe:
-///    a 0day disappears with a system update, so the channel asks the chain to
+///    a hotd0g disappears with a system update, so the channel asks the chain to
 ///    prove itself before every run instead of trusting a version number.
 ///  - `.worseQuery` — 本机直刷. Writes through `worse_query` inside this app:
 ///    no pairing record and no tunnel. It needs a usable App Group and a
@@ -52,7 +52,7 @@ enum PosterBoardApplyMode: String, CaseIterable, Identifiable, Hashable {
         case .direct: return "免注销直刷"
         case .airlift: return "注销直刷"
         case .worseQuery: return "本机直刷"
-        case .zeroDay: return "0day直刷"
+        case .zeroDay: return "Hotd0g直刷"
         }
     }
 
@@ -87,7 +87,7 @@ enum PosterBoardApplyMode: String, CaseIterable, Identifiable, Hashable {
         case .worseQuery:
             return "在本机直接写进 PosterBoard 的容器——不用配对文件、不用隧道。刷完提示你上滑结束 PosterBoard，系统重新拉起时生效；需要 iOS 26.0–26.7.2、27.0–27.2、27.2.1，或 iOS 27.3 beta 1（构建 24C5037i）。其中 iOS 26.0–26.6.1 不用证书、不用组，免费 ID 签也能用；其余系统要证书签名（带能用的 App Group）。"
         case .zeroDay:
-            return "在这台手机上借 VoiceShortcuts 的沙盒越权直接写进 PosterBoard 的容器——不用配对文件、不用隧道、不用内核链，也不需要 App Group。刷完同样上滑结束 PosterBoard 生效。支持 iOS 15.0–27.3；打开 App 会自动探测一次，选中与写入前还会再探，探测不过就不写。签名不限：证书签名、自签都能用，也不需要 App Group。这条通道依赖一个已公开的 0day，系统更新后可能失效。"
+            return "在这台手机上借 VoiceShortcuts 的沙盒越权直接写进 PosterBoard 的容器——不用配对文件、不用隧道、不用内核链，也不需要 App Group。刷完同样上滑结束 PosterBoard 生效。支持 iOS 15.0–27.3；打开 App 会自动探测一次，选中与写入前还会再探，探测不过就不写。签名不限：证书签名、自签都能用，也不需要 App Group。这条通道依赖一个已公开的漏洞，系统更新后可能失效。"
         }
     }
 
