@@ -135,32 +135,34 @@ struct DriftAboutView: View {
     /// fell off the right edge — the page read as if restore had
     /// never been added (Grace's field report, 2026-11-22). The
     /// Hotd0g直刷 column (2026-12-12) makes eight columns, so each
-    /// narrows to 36pt; long version names wrap instead.
+    /// narrows to 35pt and Hotd0g takes 44pt — its Latin name
+    /// truncated at 36 (Grace's field screenshot); long version
+    /// names wrap instead.
     private var tableHeader: some View {
         HStack(spacing: 2) {
             Text("系统版本").frame(maxWidth: .infinity, alignment: .leading)
-            Text("免注销直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Text("注销直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Text("免注销直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Text("注销直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             // #333 (Grace, 2026-11-14): the local column must say up
             // front that it needs a certificate, not only in the
             // footnote under the table.
             VStack(spacing: 0) {
                 Text("本机直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.orange)
-            }.frame(width: 36)
+            }.frame(width: 35)
             VStack(spacing: 0) {
                 Text("本机直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("无需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.green)
-            }.frame(width: 36)
+            }.frame(width: 35)
             VStack(spacing: 0) {
                 Text("Hotd0g直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
-            }.frame(width: 36)
-            Text("内核直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }.frame(width: 44)
+            Text("内核直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
                 Text("恢复刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
-            }.frame(width: 36)
+            }.frame(width: 35)
         }
         // caption2, and every name wraps instead of truncating
         // (Grace, 2026-12-12: 本机…/Hotd… ellipses at caption size
@@ -174,13 +176,13 @@ struct DriftAboutView: View {
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            mark(row.noRespring).frame(width: 36)
-            mark(row.respring).frame(width: 36)
-            mark(row.local).frame(width: 36)
-            mark(row.localNoCert).frame(width: 36)
-            mark(row.hotd0g).frame(width: 36)
-            mark(row.kernel).frame(width: 36)
-            mark(row.restore).frame(width: 36)
+            mark(row.noRespring).frame(width: 35)
+            mark(row.respring).frame(width: 35)
+            mark(row.local).frame(width: 35)
+            mark(row.localNoCert).frame(width: 35)
+            mark(row.hotd0g).frame(width: 44)
+            mark(row.kernel).frame(width: 35)
+            mark(row.restore).frame(width: 35)
         }
     }
 
