@@ -255,8 +255,7 @@ enum StoreDiagnostics {
             }
         }
 
-        let modified = timestamp((try? manager.attributesOfItem(atPath: path))?
-            [.modificationDate] as? Date)
+        let modified = timestamp((try? manager.attributesOfItem(atPath: path))?[.modificationDate] as? Date)
 
         return Descriptor(folder: folder, identifier: identifier, infoKeys: infoKeys,
                           wallpaper: wallpaper, fileCount: fileCount, bytes: bytes,
@@ -383,10 +382,8 @@ enum StoreDiagnostics {
                     name.hasSuffix(".ips") && interesting.contains { name.contains($0) }
                 }
                 let sorted = matching.sorted { left, right in
-                    let leftDate = ((try? manager.attributesOfItem(atPath: root + "/" + left))?
-                        [.modificationDate] as? Date) ?? .distantPast
-                    let rightDate = ((try? manager.attributesOfItem(atPath: root + "/" + right))?
-                        [.modificationDate] as? Date) ?? .distantPast
+                    let leftDate = ((try? manager.attributesOfItem(atPath: root + "/" + left))?[.modificationDate] as? Date) ?? .distantPast
+                    let rightDate = ((try? manager.attributesOfItem(atPath: root + "/" + right))?[.modificationDate] as? Date) ?? .distantPast
                     return leftDate > rightDate
                 }
                 return sorted.prefix(crashCap).map { name in
