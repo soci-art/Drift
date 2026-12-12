@@ -16,7 +16,7 @@ enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendabl
     /// descriptor.
     ///
     /// The raw value is what lands in the receipt journal on the user's phone, so
-    /// the rename from 0day直刷 (2026-12-12) has to keep reading what builds 1–9
+    /// the rename to Hotd0g直刷 (2026-12-12) has to keep reading what builds 1–9
     /// wrote: one unreadable row would fail the whole journal decode and the
     /// management page would lose every receipt, old and new.
     case zeroDay = "Hotd0g直刷"
