@@ -79,11 +79,22 @@ enum ZeroDayEscape {
                     + (version.isEmpty ? "未知系统" : "iOS \(version)") + "。"
                     + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
             case .probeFailed(let report):
-                let hint = report.detail.contains("registered")
-                    ? "服务名在、系统也允许查询（可达性 registered），但连接一建立就被断开——"
+                let hint: String
+                if report.detail.contains("no pid") {
+                    // The raw connection came back with no peer process at all:
+                    // launchd answered the name but never started the job, and
+                    // the first message dies with 4097. Nothing on this side can
+                    // change that.
+                    hint = "服务进程根本没有启动（pid 0）：名字在、查询被允许，但 launchd "
+                        + "起不来这个 job，消息一送过去就是 4097。这个系统构建上这条链走不通，"
+                        + "不是签名或沙盒查询的问题；探测失败就不会再往下写，也不会自动改走别的通道。"
+                } else if report.detail.contains("registered") {
+                    hint = "服务名在、系统也允许查询（可达性 registered），但连接一建立就被断开——"
                         + "这条链在这个系统构建上走不通，不是签名或沙盒查询的问题。"
-                    : "这条通道依赖 VoiceShortcuts 的越权解析；探测失败就不会再往下写，"
+                } else {
+                    hint = "这条通道依赖 VoiceShortcuts 的越权解析；探测失败就不会再往下写，"
                         + "也不会自动改走别的通道。"
+                }
                 return "0day直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
             case .refused(let stage, let message):
                 return "0day直刷授权失败（\(stage)）：\(message)"
