@@ -557,7 +557,7 @@ struct DriftHomeView: View {
                         // route — the tag says so at a glance, in the
                         // same small-pill shape the other tags use.
                         // Hotd0g直刷 carries the same tag (Grace,
-                        // 2026-12-12): a public 0day, gone with a
+                        // 2026-12-12): a public hotd0g, gone with a
                         // system update.
                         if pick == .restore || pick == .zeroDay {
                             Text("实验")
