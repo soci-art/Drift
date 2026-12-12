@@ -29,6 +29,9 @@ struct DriftHomeView: View {
     @State private var entryWindowOpen = false
     @State private var entryWindowGeneration = 0
     @State private var didFirstAppear = false
+    /// 0day直刷's probe runs when the row is picked, so the row can say
+    /// 探测中 while it does. The verdict itself lives in `ZeroDayEscape`.
+    @State private var zeroDayProbing = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var identity: DeviceIdentity { identityMonitor.current }
@@ -362,6 +365,20 @@ struct DriftHomeView: View {
         .driftCard()
     }
 
+    /// Probe 0day直刷 because it was just picked.
+    ///
+    /// The probe blocks on XPC round trips, so it runs off the main thread; the
+    /// row shows 探测中 until it returns and then the measured verdict, because
+    /// `ZeroDayEscape.lastReport` changed under it.
+    private func startZeroDayProbe() {
+        guard ZeroDayEscape.isSupportedOnThisDevice, !zeroDayProbing else { return }
+        zeroDayProbing = true
+        Task {
+            await ZeroDayEscape.probeOnSelection { line in AppLog.write(line) }
+            zeroDayProbing = false
+        }
+    }
+
     /// One of the method rows: a radio, the fixed name and its one-line
     /// description, and the channel's live status on the right.
     private func methodRow(_ pick: DriftMethodPick, _ judged: DriftModeJudgement) -> some View {
@@ -381,6 +398,12 @@ struct DriftHomeView: View {
         // visible like the sealed restore entry, but it cannot be picked;
         // tapping it only explains why.
         let sealed = pick != .auto && (option?.sealed ?? false)
+        // 0day直刷 is the one channel whose verdict is measured rather than
+        // inferred: until the user picks it (or a run probes) there is nothing
+        // to report, and saying 可用 would be a guess. It reads 选中后探测, then
+        // 探测中 while the probe runs, then the measured answer.
+        let zeroDayUntested = pick == .zeroDay && ZeroDayEscape.lastReport == nil
+        let zeroDayBusy = pick == .zeroDay && zeroDayProbing
         let status: String
         if pick == .auto {
             status = judged.isBlocked ? "不可用"
@@ -397,6 +420,10 @@ struct DriftHomeView: View {
             // the sealed-era hardcoded 不可用 read green-不可用 on
             // exactly those devices (Grace's field report, 2026-11-22).
             status = judged.restoreAvailable ? "可用" : "不可用"
+        } else if zeroDayBusy {
+            status = "探测中…"
+        } else if zeroDayUntested {
+            status = "选中后探测"
         } else {
             status = available ? "可用" : "不可用"
         }
@@ -406,7 +433,8 @@ struct DriftHomeView: View {
         // pick has no row in `judged.options`, so the generic
         // `available` is permanently false for it; its colour follows
         // `judged.restoreAvailable`, the same value its text follows.
-        let statusAvailable = pick == .restore ? judged.restoreAvailable : available
+        let statusAvailable = pick == .restore ? judged.restoreAvailable
+            : (zeroDayBusy || zeroDayUntested ? false : available)
         return Button {
             if sealed {
                 session.noticeTitle = "本机直刷不可选"
@@ -415,6 +443,12 @@ struct DriftHomeView: View {
             }
             manualPickRaw = pick == .auto ? nil : pick.rawValue
             statusLine = nil
+            if pick == .zeroDay {
+                // The channel's premise is a probe, and this is the moment the
+                // user asks about it — not launch, where a dead chain would cost
+                // XPC waits on every cold start.
+                startZeroDayProbe()
+            }
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: sealed ? "lock.fill"

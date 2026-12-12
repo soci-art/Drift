@@ -490,7 +490,7 @@ struct DriftSettingsView: View {
                 Text(report.ok ? "通过" : "未通过（\(report.stage)）")
                     .foregroundStyle(report.ok ? Color.secondary : Color.orange)
             } else {
-                Text("还没探测")
+                Text("还没探测（选中 0day直刷 时探测）")
                     .foregroundStyle(.secondary)
             }
         }

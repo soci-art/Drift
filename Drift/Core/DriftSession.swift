@@ -1375,9 +1375,10 @@ enum DriftJudge {
             DriftModeAvailability(
                 mode: .zeroDay,
                 available: p.zeroDayReady,
-                reason: p.zeroDayReady
-                    ? "可用：iOS \(p.appVersion)，运行时探测通过，不挑签名"
-                    : p.zeroDayWhy,
+                // The row's reason has to match what is actually known: a probe
+                // that has not run is not "通过", and this channel's whole
+                // premise is that the probe decides.
+                reason: Self.zeroDayRowReason(p),
                 effect: expectedEffect(for: .zeroDay)),
             DriftModeAvailability(
                 mode: .direct,
@@ -1394,6 +1395,17 @@ enum DriftJudge {
                     : p.respringWhy,
                 effect: expectedEffect(for: .airlift)),
         ]
+    }
+
+    /// What the 0day row says under its name, from the probe's actual state.
+    private static func zeroDayRowReason(_ p: Premises) -> String {
+        guard let report = ZeroDayEscape.lastReport else {
+            return "还没探测：选中 0day直刷 时会先探测一次，通过才刷"
+        }
+        if report.ok {
+            return "可用：iOS \(p.appVersion)，运行时探测通过，不挑签名"
+        }
+        return p.zeroDayWhy
     }
 
     /// The automatic channel order: the channel that asks least of the user

@@ -94,8 +94,16 @@ enum ZeroDayEscape {
     // MARK: - State
 
     private static let lock = NSLock()
+    /// Serializes probes. A selection probe and a run's own probe can overlap
+    /// (the user picks the row and taps 刷入 straight away), and the bridge keeps
+    /// one connection and one "disconnect on failure" flag — two probes at once
+    /// would tear down each other's socket mid-handshake.
+    private static let probeLock = NSLock()
     private static var cachedReport: Report?
     private static var loggerInstalled = false
+    /// True while a selection-triggered probe is running, so the method row can
+    /// say 探测中 instead of showing the previous verdict as if it were current.
+    private static var probing = false
 
     /// The last probe this process ran, if any.
     static var lastReport: Report? {
@@ -135,15 +143,10 @@ enum ZeroDayEscape {
     static var isAvailable: Bool {
         guard isSupportedOnThisDevice else { return false }
         if let report = lastReport { return report.ok }
-        // Before this process has probed: a recent failure on the same build is
-        // the answer, and reading it here keeps the card from saying 可用 for the
-        // second between launch and the probe.
-        if let failure = storedFailure(),
-           failure.version == processVersion,
-           failure.build == processBuildVersion,
-           Date().timeIntervalSince(failure.date) < failureCooldown {
-            return false
-        }
+        // Nothing probed yet in this process: the row says 选中后探测 and the
+        // probe runs when the channel is picked. Reading it as available here is
+        // what lets a manual pick reach that probe at all — an unprobed "no"
+        // would block the one action that can produce a real answer.
         return true
     }
 
@@ -157,13 +160,42 @@ enum ZeroDayEscape {
         if let report = lastReport, !report.ok {
             return "0day直刷的探测没通过（\(report.stage)）：\(report.detail)"
         }
-        if let failure = storedFailure(),
-           failure.version == processVersion,
-           failure.build == processBuildVersion,
-           Date().timeIntervalSince(failure.date) < failureCooldown {
-            return "0day直刷上次探测没通过（\(failure.stage)）：\(failure.detail)"
-        }
         return ""
+    }
+
+    /// Whether a probe is running right now.
+    static var isProbing: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return probing
+    }
+
+    /// Run a real probe because the user just picked the channel.
+    ///
+    /// This is the channel's only automatic probe: it is not run at launch (a
+    /// dead chain would spend XPC waits on every cold start for an answer that
+    /// cannot change) and it is not run by the read-only status blocks. The
+    /// row says 选中后探测 until this returns, then says what it measured.
+    /// Blocks on the XPC round trips, so call it off the main thread.
+    static func probeOnSelection(log: @escaping (String) -> Void) async {
+        lock.lock()
+        if probing {
+            lock.unlock()
+            return
+        }
+        probing = true
+        lock.unlock()
+        defer {
+            lock.lock()
+            probing = false
+            lock.unlock()
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = probe(force: true) { line in log(line) }
+                continuation.resume()
+            }
+        }
     }
 
     // MARK: - Probe
@@ -175,6 +207,8 @@ enum ZeroDayEscape {
     /// chain still works. The result is cached; `force` re-runs it.
     @discardableResult
     static func probe(force: Bool = false, log: ((String) -> Void)? = nil) -> Report {
+        probeLock.lock()
+        defer { probeLock.unlock() }
         lock.lock()
         if !force, let cached = cachedReport {
             lock.unlock()
@@ -187,23 +221,6 @@ enum ZeroDayEscape {
             // A forced probe means "ask again for real": a reused corpse would
             // answer with the previous failure and prove nothing.
             disconnect()
-        } else if let failure = storedFailure(),
-                  failure.version == processVersion,
-                  failure.build == processBuildVersion,
-                  Date().timeIntervalSince(failure.date) < failureCooldown {
-            // Same build, recent failure: reuse the verdict instead of spending
-            // two XPC waits on an answer that cannot have changed. A manual
-            // apply forces a real probe, and a system update changes the key.
-            let report = Report(ok: false, stage: failure.stage, detail: failure.detail,
-                                tokenClass: "none", entries: -1, milliseconds: 0,
-                                date: failure.date)
-            lock.lock()
-            cachedReport = report
-            lock.unlock()
-            let line = "0day 探测：沿用上次失败结论（\(failure.stage)），不重复握手"
-            log?(line)
-            AppLog.write(line)
-            return report
         }
         let started = Date()
         let raw = hd_probe()
@@ -251,9 +268,6 @@ enum ZeroDayEscape {
         lock.lock()
         cachedReport = report
         lock.unlock()
-        // A pass clears the memory; a failure records it, so the next launch on
-        // this same build starts from the answer instead of paying for it again.
-        if ok { clearFailure() } else { remember(failure: report) }
 
         let line = "0day 探测：\(report.summary)"
         log?(line)
@@ -277,43 +291,6 @@ enum ZeroDayEscape {
     }
 
     private static var cachedReachability: [(name: String, state: String, raw: String)]?
-
-    // MARK: - Failure memory
-
-    /// The last failed probe, kept across launches.
-    ///
-    /// A dead chain fails the same way every time, and each attempt costs two
-    /// XPC waits — at launch that is pure delay for an answer that cannot change
-    /// until the system does. The record is keyed to the running version *and*
-    /// build, so an update (which is exactly when the answer could change)
-    /// re-arms the probe, and a manual apply always probes for real.
-    private struct StoredFailure: Codable {
-        var date: Date
-        var stage: String
-        var detail: String
-        var version: String
-        var build: String
-    }
-
-    private static let failureKey = "drift.zeroDay.probeFailure"
-    private static let failureCooldown: TimeInterval = 6 * 60 * 60
-
-    private static func storedFailure() -> StoredFailure? {
-        guard let data = UserDefaults.standard.data(forKey: failureKey) else { return nil }
-        return try? JSONDecoder().decode(StoredFailure.self, from: data)
-    }
-
-    private static func remember(failure report: Report) {
-        let record = StoredFailure(date: Date(), stage: report.stage, detail: report.detail,
-                                   version: processVersion, build: processBuildVersion)
-        if let data = try? JSONEncoder().encode(record) {
-            UserDefaults.standard.set(data, forKey: failureKey)
-        }
-    }
-
-    private static func clearFailure() {
-        UserDefaults.standard.removeObject(forKey: failureKey)
-    }
 
     /// Whether launchd lets this process reach the service at all, per name.
     ///
