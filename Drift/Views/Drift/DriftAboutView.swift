@@ -149,11 +149,11 @@ struct DriftAboutView: View {
                 Text("需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.orange)
             }.frame(width: 36)
             VStack(spacing: 0) {
-                Text("本机直刷").minimumScaleFactor(0.85).lineLimit(1)
+                Text("本机直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("无需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.green)
             }.frame(width: 36)
             VStack(spacing: 0) {
-                Text("Hotd0g直刷").minimumScaleFactor(0.75).lineLimit(1)
+                Text("Hotd0g直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
             }.frame(width: 36)
             Text("内核直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -162,7 +162,10 @@ struct DriftAboutView: View {
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
             }.frame(width: 36)
         }
-        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        // caption2, and every name wraps instead of truncating
+        // (Grace, 2026-12-12: 本机…/Hotd… ellipses at caption size
+        // in 36pt columns — names must show in full).
+        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
     }
 
     private func tableRow(_ row: TableRow) -> some View {
