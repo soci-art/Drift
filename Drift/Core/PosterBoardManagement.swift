@@ -198,7 +198,9 @@ enum PosterBoardManagement {
             }
             var present: Set<String>?
             var lastError: Error?
+            var lastEscape: (any StoreEscape)?
             for escape in escapes {
+                lastEscape = escape
                 do {
                     present = try await PosterBoardLocal.existingReceiptIDs(
                         local, escape: escape, log: log)
@@ -215,7 +217,7 @@ enum PosterBoardManagement {
                 }
             } catch {
                 for receipt in local {
-                    states[receipt.id] = .unknown("\(escape.channelName)商店打不开：\(error.localizedDescription)")
+                    states[receipt.id] = .unknown("\(lastEscape?.channelName ?? "本机")商店打不开：\(error.localizedDescription)")
                 }
             }
         }
