@@ -936,6 +936,29 @@ NSString * _Nullable hd_carrier_identifier(void) {
                     @"", @"<item>");
 }
 
+#pragma mark - inode → path
+
+#ifndef SYS_fsgetpath
+#define SYS_fsgetpath 557
+#endif
+
+/// The real path of `inode` on the volume that contains `volume`, or nil.
+///
+/// `fsgetpath` turns an inode back into a path. That is what makes a
+/// `fid=<inode>` line in a log readable: the escape names targets by inode, and
+/// "unknown file" is worth nothing in a diagnostic. Read-only and best effort —
+/// a refusal is not an error anywhere in the app.
+NSString * _Nullable hd_path_for_inode(NSString *volume, uint64_t inode) {
+    if (!volume.length || inode == 0) return nil;
+    struct statfs filesystem;
+    if (statfs(volume.fileSystemRepresentation, &filesystem) != 0) return nil;
+    char buffer[4096];
+    long length = syscall(SYS_fsgetpath, buffer, sizeof(buffer), &filesystem.f_fsid, inode);
+    if (length <= 0) return nil;
+    buffer[sizeof(buffer) - 1] = 0;
+    return [NSString stringWithUTF8String:buffer];
+}
+
 #pragma mark - resolution
 
 /// Resolve one bookmark, walking the strategy ladder until something answers.
