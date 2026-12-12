@@ -1107,7 +1107,9 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
                         failure = [NSString stringWithFormat:@"%@ %ld %@", error.domain,
                                    (long)error.code, error.localizedDescription ?: @""];
                         if ([error.domain isEqualToString:NSCocoaErrorDomain] &&
-                            (error.code == 4097 || error.code == 4099)) gDropped = YES;
+                            (error.code == 4097 || error.code == 4099 || error.code == 4101)) {
+                            gDropped = YES;
+                        }
                     }
                     dispatch_semaphore_signal(semaphore);
                 };
@@ -1135,7 +1137,9 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
                         failure = [NSString stringWithFormat:@"%@ %ld %@", error.domain,
                                    (long)error.code, error.localizedDescription ?: @""];
                         if ([error.domain isEqualToString:NSCocoaErrorDomain] &&
-                            (error.code == 4097 || error.code == 4099)) gDropped = YES;
+                            (error.code == 4097 || error.code == 4099 || error.code == 4101)) {
+                            gDropped = YES;
+                        }
                     }
                     dispatch_semaphore_signal(semaphore);
                 };
@@ -1218,6 +1222,40 @@ static int64_t HDConsumeToken(NSData *token) {
     return consume((const char *)terminated.bytes);
 }
 
+#pragma mark - Library through LocalStorage
+
+/// `/private/var/mobile/Library`'s inode, found once.
+///
+/// The PhotosFileProvider traversal reaches Containers and Media, not Library;
+/// the LocalStorage provider's `fid=<inode>` item does. Library's inode lives in
+/// a small range, so one bounded `fsgetpath` scan finds it and every Library path
+/// then resolves through that single item.
+static int64_t gLibraryInode = 0;
+static NSInteger gLibraryInodeState = 0;   // 0 untried, 1 found, 2 not found
+
+static int64_t HDLibraryInode(void) {
+    if (gLibraryInodeState == 1) return gLibraryInode;
+    if (gLibraryInodeState == 2) return 0;
+    gLibraryInodeState = 2;
+    struct statfs volume;
+    if (statfs("/private/var/mobile", &volume) != 0) return 0;
+    char buffer[4096];
+    for (int64_t inode = 1; inode <= 65536; inode++) {
+        long length = syscall(SYS_fsgetpath, buffer, sizeof(buffer), &volume.f_fsid,
+                              (uint64_t)inode);
+        if (length <= 0 || length >= (long)sizeof(buffer)) continue;
+        buffer[length] = 0;
+        if (strcmp(buffer, "/private/var/mobile/Library") == 0) {
+            gLibraryInode = inode;
+            gLibraryInodeState = 1;
+            L(@"Library inode=%lld", (long long)inode);
+            return inode;
+        }
+    }
+    L(@"Library inode 没有找到（扫到 65536）");
+    return 0;
+}
+
 #pragma mark - grant
 
 static NSDictionary<NSString *, id> *HDGrantFail(NSString *stage, NSString *message,
@@ -1276,8 +1314,34 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
     NSString *blobUsed = @"";
     NSString *itemUsed = @"";
 
-    NSString *traversal = HDTraversalItem(canonical);
-    if (traversal) {
+    BOOL libraryRoute = [canonical isEqualToString:@"/private/var/mobile/Library"]
+        || [canonical hasPrefix:@"/private/var/mobile/Library/"];
+    NSString *traversal = libraryRoute ? nil : HDTraversalItem(canonical);
+    if (libraryRoute) {
+        HDCarrier carrier = {0};
+        NSString *carrierError = nil;
+        if (!HDLoadCarrier(&carrier, &carrierError)) {
+            return HDGrantFail(@"carrier", carrierError ?: @"没有载体 bookmark", canonical, started);
+        }
+        int64_t inode = HDLibraryInode();
+        if (inode <= 0) {
+            return HDGrantFail(@"library", @"找不到 Library 的 inode", canonical, started);
+        }
+        NSString *identifier = FPIDMake(carrier.blob,
+                                        @"com.apple.FileProvider.LocalStorage",
+                                        @"",
+                                        [NSString stringWithFormat:@"fid=%lld", (long long)inode]);
+        NSString *forgeError = nil;
+        forged = RebuildWithKey(carrier.bookmark, 0x2070,
+                                [identifier dataUsingEncoding:NSUTF8StringEncoding],
+                                0x0101, NO, &forgeError);
+        if (!forged) {
+            return HDGrantFail(@"forge", forgeError ?: @"bookmark 重打包失败", canonical, started);
+        }
+        route = @"localstorage-fid";
+        itemUsed = [NSString stringWithFormat:@"fid=%lld", (long long)inode];
+        L(@"伪造 LocalStorage 标识：item=%@", itemUsed);
+    } else if (traversal) {
         HDCarrier carrier = {0};
         NSString *carrierError = nil;
         if (!HDLoadCarrier(&carrier, &carrierError)) {

@@ -399,9 +399,10 @@ enum ZeroDayEscape {
         guard isSupportedOnThisDevice else {
             throw Failure.unsupportedSystem(processVersion)
         }
-        if let report = lastReport, !report.ok {
-            throw Failure.probeFailed(report)
-        }
+        // A cached failed probe is advice for the UI, not a lock: the ladder
+        // rebuilds the connection and may well succeed (the run that first
+        // worked on 27.2 started from a failed probe). Refusing here turned one
+        // stale verdict into a cascade of "probe failed" errors.
         installLoggerIfNeeded()
 
         let started = Date()
