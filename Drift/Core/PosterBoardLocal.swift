@@ -1271,19 +1271,25 @@ enum PosterBoardLocal {
                 // Two identifiers, in this order: the container's own metadata
                 // is the authority; the store directory is the fallback for a
                 // container whose metadata plist the system refuses to hand
-                // over. Either way it is one pass over the root — no inode
-                // sweep and no LaunchServices query.
+                // over. A plist that names another app is neither — it is
+                // proof that the container is not ours, so it is excluded here
+                // rather than re-examined later. Either way it is one pass over
+                // the root — no inode sweep and no LaunchServices query.
                 var identified: [String] = []
                 var byStore: [String] = []
+                var excluded = 0
                 for name in names {
                     let path = root + "/" + name
-                    if containerIdentifier(at: path) == bundleID {
+                    switch containerIdentity(at: path) {
+                    case .posterBoard:
                         identified.append(path)
-                    } else if isPosterBoardContainer(atPath: path) {
-                        byStore.append(path)
+                    case .other:
+                        excluded += 1
+                    case .unidentified:
+                        if hasStoreDirectory(atPath: path) { byStore.append(path) }
                     }
                 }
-                log("\(escape.channelName) 定位：按容器标识命中 \(identified.count) 个，按商店目录命中 \(byStore.count) 个")
+                log("\(escape.channelName) 定位：按容器标识命中 \(identified.count) 个，元数据不可读而按商店目录命中 \(byStore.count) 个，按标识排除 \(excluded) 个")
 
                 for candidate in identified + byStore {
                     do {
@@ -1441,13 +1447,51 @@ enum PosterBoardLocal {
         return nil
     }
 
-    /// Content-based identity check: a PosterBoard container is the one that
-    /// holds the `Library/Application Support/PRBPosterExtensionDataStore`
-    /// store directory. The old getxattr-based check (`com.apple.
-    /// containermanager.identifier`) never succeeds on a real 27.2 device,
-    /// so every candidate — including the known-good tunnel container —
-    /// was rejected. We never use getxattr again.
+    /// What a candidate container's own metadata says it belongs to.
+    ///
+    /// Three cases on purpose: a container whose plist is readable and names
+    /// another app is *proven* not to be ours, while one whose plist cannot be
+    /// read is merely unproven — the store directory is then the only evidence
+    /// available, and treating the two the same is what lets a wrong container
+    /// through.
+    private enum ContainerIdentity {
+        /// The metadata names PosterBoard.
+        case posterBoard
+        /// The metadata names a different app.
+        case other
+        /// The metadata plist is missing or unreadable.
+        case unidentified
+    }
+
+    private static func containerIdentity(at path: String) -> ContainerIdentity {
+        guard let identifier = containerIdentifier(at: path) else { return .unidentified }
+        return identifier == bundleID ? .posterBoard : .other
+    }
+
+    /// Whether `path` is PosterBoard's data container.
+    ///
+    /// The container's own metadata (`MCMMetadataIdentifier`) is the authority:
+    /// it is what the container manager itself uses, it is readable through the
+    /// same extension the enumeration already holds, and unlike the old
+    /// `getxattr` name it does not depend on a 27.2 attribute rename. The store
+    /// directory stays as the second opinion for a container whose plist the
+    /// system will not hand over — but it can no longer override a plist that
+    /// names a different app, which is the case that mattered: any app can
+    /// contain a folder called `PRBPosterExtensionDataStore`, and only one
+    /// container may be written to.
     private static func isPosterBoardContainer(atPath path: String) -> Bool {
+        switch containerIdentity(at: path) {
+        case .posterBoard:
+            return true
+        case .other:
+            return false
+        case .unidentified:
+            return hasStoreDirectory(atPath: path)
+        }
+    }
+
+    /// The content check on its own: the container holds the store directory.
+    private static func hasStoreDirectory(atPath path: String) -> Bool {
         let storePath = path + "/Library/Application Support/" + PosterBoard.storeDirectoryName
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: storePath, isDirectory: &isDir) && isDir.boolValue
