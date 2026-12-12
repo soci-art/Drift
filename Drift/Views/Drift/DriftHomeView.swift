@@ -281,6 +281,8 @@ struct DriftHomeView: View {
                     // actually holds (Grace, 2026-12-12).
                     .animation(nil, value: manualPickRaw)
                     .animation(nil, value: zeroDayProbeRevision)
+                    .animation(nil, value: zeroDayProbing)
+                    .transaction { $0.animation = nil }
                 }
             }
             .navigationTitle(AppVersion.channel == .release ? "Drift" : "")
@@ -381,6 +383,12 @@ struct DriftHomeView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .contentTransition(.identity)
+                // Reserve the height (Grace, 2026-12-12): before the
+                // header followed the pick it never changed on a
+                // switch and nothing moved; now the sentence length
+                // varies per method and the card resizing is what
+                // reads as animation. Fixed two lines, no resize.
+                .lineLimit(2, reservesSpace: true)
             if headerStatus.pick != .local, !localReady, !kernelReady {
                 Text(InstallEnvironment.localReason(version: localVersion,
                                                     build: localBuild))
