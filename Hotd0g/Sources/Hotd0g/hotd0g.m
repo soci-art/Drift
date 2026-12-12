@@ -238,6 +238,47 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
                                   NSString **outError, NSTimeInterval timeout,
                                   NSTimeInterval budget,
                                   NSMutableArray<NSString *> *trace);
+static BOOL HDResolveWithStrategyLocked(NSData *bookmark, NSString **outPath, NSData **outScope,
+                                        NSString **outError, NSTimeInterval timeout,
+                                        NSTimeInterval budget,
+                                        NSMutableArray<NSString *> *trace);
+/// Serializes resolves for the whole process.
+///
+/// The bridge holds one connection, one `gAttemptSemaphore` and one
+/// disconnect-on-drop flag; two resolves at once would overwrite each other's
+/// semaphore and tear down each other's socket mid-handshake. The queue walking
+/// the strategy ladder is therefore serialized here rather than made
+/// thread-safe field by field — that would be more locks to get right around a
+/// resource that only has to be capable of one call at a time.
+static NSLock *HDResolveLock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
+
+/// Guards the strategy index and the Library inode cache. Separate from
+/// HDResolveLock because they are also read outside a resolve (a grant asks
+/// which recipe is current before it connects).
+static NSLock *HDStateLock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
+
+static NSInteger HDStrategyIndex(void) {
+    [HDStateLock() lock];
+    NSInteger index = gStrategyIndex;
+    [HDStateLock() unlock];
+    return index;
+}
+
+static void HDAdvanceStrategy(void) {
+    [HDStateLock() lock];
+    gStrategyIndex = (gStrategyIndex + 1) % kStrategyCount;
+    [HDStateLock() unlock];
+}
 static int64_t HDConsumeToken(NSData *token);
 static NSString *HDTokenClass(NSData *token);
 
@@ -637,7 +678,7 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     NSString *bookmarkFailure = nil;
     NSData *bookmark = HDBookmarkFor(target, &bookmarkFailure);
 
-    const NSInteger startStrategy = gStrategyIndex;
+    const NSInteger startStrategy = HDStrategyIndex();
     const NSInteger startArity = gReplyArity;
 
     NSString *resolvedPath = nil;
@@ -916,6 +957,56 @@ static NSData *RebuildWithKey(NSData *source, uint32_t key, NSData *newRecord,
     return out;
 }
 
+/// Read the rebuilt bookmark back before it is sent anywhere.
+///
+/// The forged bookmark is a byte-level rewrite of the TOC: the body is
+/// re-serialised, the record replaced, the TOC offsets patched and the total
+/// length rewritten. A mistake in any of those produces a bookmark the daemon
+/// rejects with the same failure a refused chain produces, and once it has been
+/// sent the two are indistinguishable in the log — which is exactly the shape
+/// this channel has already lost time to. Parsing the result locally costs no
+/// request, starts no process, and reports a structural mistake as `forge`.
+///
+/// Only the structure is checked here, never access: the forged bookmark names
+/// a path this process cannot open yet, so resolving it through Foundation
+/// would fail for reasons that say nothing about the forgery.
+static BOOL HDVerifyForged(NSData *forged, NSData *expectedRecord, uint32_t expectedType,
+                           NSString **outError) {
+    if (forged.length < 16) {
+        if (outError) *outError = [NSString stringWithFormat:@"重打包结果长度不对（%lu 字节）",
+                                   (unsigned long)forged.length];
+        return NO;
+    }
+    BOOL ok = YES;
+    uint32_t total = BMRead32(forged, 4, &ok);
+    uint32_t header = BMRead32(forged, 12, &ok);
+    if (!ok || total != forged.length) {
+        if (outError) *outError = [NSString stringWithFormat:@"长度字段与数据不一致（%u vs %lu）",
+                                   total, (unsigned long)forged.length];
+        return NO;
+    }
+    if (header < 16 || header > forged.length) {
+        if (outError) *outError = [NSString stringWithFormat:@"头部声明不合法（header=%u）", header];
+        return NO;
+    }
+    uint32_t type = 0;
+    NSData *record = BMRecordFor(forged, 0x2070, &type);
+    if (!record) {
+        if (outError) *outError = @"重打包后读不回 0x2070 记录";
+        return NO;
+    }
+    if (expectedType && type != expectedType) {
+        if (outError) *outError = [NSString stringWithFormat:@"0x2070 记录类型不对（0x%04x，期望 0x%04x）",
+                                   type, expectedType];
+        return NO;
+    }
+    if (expectedRecord && ![record isEqualToData:expectedRecord]) {
+        if (outError) *outError = @"0x2070 记录不是刚写入的标识（重打包没有落到目标记录上）";
+        return NO;
+    }
+    return YES;
+}
+
 static NSString *FPIDMake(NSString *blob, NSString *provider, NSString *domain, NSString *item) {
     return [NSString stringWithFormat:@"fp:/%@/%@/%@/%@", blob, provider, domain, item];
 }
@@ -1029,6 +1120,28 @@ static BOOL HDLoadCarrier(HDCarrier *outCarrier, NSString **outError) {
     return YES;
 }
 
+/// Forge one identifier into the carrier bookmark and verify the result.
+///
+/// Every route goes through here so the local check cannot be skipped in one
+/// branch: build the `fp:/` identifier, replace the 0x2070 record, then parse
+/// the rebuilt bookmark back. Returns nil with `outError` set to the reason.
+static NSData *HDForgeIdentifier(HDCarrier carrier, NSString *provider, NSString *item,
+                                 NSString **outError) {
+    NSString *identifier = FPIDMake(carrier.blob, provider, @"", item);
+    NSData *record = [identifier dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *forgeError = nil;
+    NSData *forged = RebuildWithKey(carrier.bookmark, 0x2070, record, 0x0101, NO, &forgeError);
+    if (!forged) {
+        if (outError) *outError = forgeError ?: @"bookmark 重打包失败";
+        return nil;
+    }
+    if (!HDVerifyForged(forged, record, 0x0101, &forgeError)) {
+        if (outError) *outError = forgeError ?: @"重打包结果自检未通过";
+        return nil;
+    }
+    return forged;
+}
+
 NSString * _Nullable hd_carrier_identifier(void) {
     HDCarrier carrier = {0};
     if (!HDLoadCarrier(&carrier, NULL)) return nil;
@@ -1073,15 +1186,29 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
                                   NSString **outError, NSTimeInterval timeout,
                                   NSTimeInterval budget,
                                   NSMutableArray<NSString *> *trace) {
+    [HDResolveLock() lock];
+    BOOL resolved = HDResolveWithStrategyLocked(bookmark, outPath, outScope, outError,
+                                                timeout, budget, trace);
+    [HDResolveLock() unlock];
+    return resolved;
+}
+
+static BOOL HDResolveWithStrategyLocked(NSData *bookmark, NSString **outPath, NSData **outScope,
+                                        NSString **outError, NSTimeInterval timeout,
+                                        NSTimeInterval budget,
+                                        NSMutableArray<NSString *> *trace) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:budget];
     for (NSInteger round = 0; round < kStrategyCount; round++) {
-        const HDStrategy strategy = kStrategies[gStrategyIndex];
-        const NSInteger retries = (gStrategyIndex == 0) ? 4 : 1;
+        // One snapshot per round: another caller may advance the ladder, and an
+        // attempt must not switch recipe halfway through its retries.
+        const NSInteger index = HDStrategyIndex();
+        const HDStrategy strategy = kStrategies[index];
+        const NSInteger retries = (index == 0) ? 4 : 1;
         for (NSInteger retry = 0; retry < retries; retry++) {
             NSDictionary<NSString *, id> *connected = Connect(strategy);
             if (![connected[@"ok"] boolValue]) {
                 [trace addObject:[NSString stringWithFormat:@"s%ld/r%ld:no-connect",
-                                  (long)gStrategyIndex, (long)retry + 1]];
+                                  (long)index, (long)retry + 1]];
                 usleep(200 * 1000);
                 continue;
             }
@@ -1093,7 +1220,7 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
             dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
 
             gAttemptSemaphore = semaphore;
-            if (gReplyArity == 2) {
+            if ([connected[@"replyArity"] integerValue] == 2) {
                 void (^reply)(id, NSError *) = ^(id wrapper, NSError *error) {
                     if (wrapper) {
                         @try {
@@ -1157,7 +1284,7 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
             if (left <= 0.2) {
                 gAttemptSemaphore = nil;
                 [trace addObject:[NSString stringWithFormat:@"s%ld/r%ld:out-of-budget",
-                                  (long)gStrategyIndex, (long)retry + 1]];
+                                  (long)index, (long)retry + 1]];
                 break;
             }
             NSTimeInterval attemptTimeout = MIN(retry == 0 ? timeout : 1.0, left);
@@ -1170,14 +1297,14 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
 
             if (scope.length) {
                 [trace addObject:[NSString stringWithFormat:@"s%ld/r%ld:ok",
-                                  (long)gStrategyIndex, (long)retry + 1]];
+                                  (long)index, (long)retry + 1]];
                 if (outPath) *outPath = path;
                 if (outScope) *outScope = scope;
                 if (outError) *outError = nil;
                 return YES;
             }
             [trace addObject:[NSString stringWithFormat:@"s%ld/r%ld:%@",
-                              (long)gStrategyIndex, (long)retry + 1,
+                              (long)index, (long)retry + 1,
                               gDropped ? @"dropped" : (timedOut ? @"timeout" : @"error")]];
             if (gDropped || timedOut) {
                 hd_disconnect();
@@ -1189,7 +1316,7 @@ static BOOL HDResolveWithStrategy(NSData *bookmark, NSString **outPath, NSData *
             if (outError) *outError = failure;
             return NO;
         }
-        gStrategyIndex = (gStrategyIndex + 1) % kStrategyCount;
+        HDAdvanceStrategy();
     }
     if (outError) *outError = @"every connection strategy was refused";
     return NO;
@@ -1234,26 +1361,49 @@ static int64_t gLibraryInode = 0;
 static NSInteger gLibraryInodeState = 0;   // 0 untried, 1 found, 2 not found
 
 static int64_t HDLibraryInode(void) {
-    if (gLibraryInodeState == 1) return gLibraryInode;
-    if (gLibraryInodeState == 2) return 0;
+    // Two grants can race here (a probe and a run started from it). Without the
+    // lock both scan the range and both write the cache; with it the second
+    // caller reuses the first answer. The scan is held under the lock on
+    // purpose: a duplicated 65k-syscall scan is worse than the wait.
+    [HDStateLock() lock];
+    if (gLibraryInodeState == 1) {
+        int64_t known = gLibraryInode;
+        [HDStateLock() unlock];
+        return known;
+    }
+    if (gLibraryInodeState == 2) {
+        [HDStateLock() unlock];
+        return 0;
+    }
     gLibraryInodeState = 2;
     struct statfs volume;
-    if (statfs("/private/var/mobile", &volume) != 0) return 0;
+    if (statfs("/private/var/mobile", &volume) != 0) {
+        [HDStateLock() unlock];
+        return 0;
+    }
     char buffer[4096];
+    int64_t found = 0;
     for (int64_t inode = 1; inode <= 65536; inode++) {
         long length = syscall(SYS_fsgetpath, buffer, sizeof(buffer), &volume.f_fsid,
                               (uint64_t)inode);
         if (length <= 0 || length >= (long)sizeof(buffer)) continue;
         buffer[length] = 0;
         if (strcmp(buffer, "/private/var/mobile/Library") == 0) {
-            gLibraryInode = inode;
-            gLibraryInodeState = 1;
-            L(@"Library inode=%lld", (long long)inode);
-            return inode;
+            found = inode;
+            break;
         }
     }
-    L(@"Library inode 没有找到（扫到 65536）");
-    return 0;
+    if (found > 0) {
+        gLibraryInode = found;
+        gLibraryInodeState = 1;
+        L(@"Library inode=%lld", (long long)found);
+    } else {
+        // Above the ceiling the fid route cannot be built; the caller falls
+        // back to a mobile-root grant plus a direct bookmark.
+        L(@"Library inode 没有找到（扫到 65536），回退 mobile 根目录");
+    }
+    [HDStateLock() unlock];
+    return found;
 }
 
 #pragma mark - grant
@@ -1265,6 +1415,104 @@ static NSDictionary<NSString *, id> *HDGrantFail(NSString *stage, NSString *mess
               @"handle": @(-1), @"tokenClass": @"none", @"tokenBytes": @0,
               @"ms": @([[NSDate date] timeIntervalSinceDate:started] * 1000),
               @"error": message };
+}
+
+/// Library without an inode: grant the mobile root, then bookmark Library.
+///
+/// `HDLibraryInode` scans a bounded range, and Library's inode is not
+/// guaranteed to be inside it (an OTA update can move it). The fid route is
+/// then simply unavailable — but the traversal route still reaches
+/// `/private/var/mobile`, and the extension that comes back from it is what
+/// makes Library visible enough for Foundation to bookmark. That bookmark is
+/// then resolved through the same daemon as every other route, so nothing here
+/// short-circuits the chain: it is one extra round trip, taken only after the
+/// scan came up empty.
+static NSDictionary<NSString *, id> *HDLibraryGrantViaMobileRoot(HDCarrier carrier,
+                                                                NSString *canonical,
+                                                                NSDate *started) {
+    NSString *forgeError = nil;
+    NSData *rootForged = HDForgeIdentifier(carrier,
+                                           @"com.apple.mobileslideshow.PhotosFileProvider",
+                                           @"../../../../../", &forgeError);
+    if (!rootForged) {
+        return HDGrantFail(@"forge", forgeError ?: @"mobile 根目录书签重打包失败", canonical, started);
+    }
+
+    NSString *rootPath = nil;
+    NSData *rootScope = nil;
+    NSString *rootError = nil;
+    HDResolveWithStrategy(rootForged, &rootPath, &rootScope, &rootError, 5.0, 25.0, nil);
+    if (!rootScope.length) {
+        return HDGrantFail(@"resolve", rootError.length ? rootError : @"mobile 根目录没有回执",
+                           canonical, started);
+    }
+    int64_t rootHandle = HDConsumeToken(rootScope);
+    L(@"回退：mobile 根目录 url=%@ handle=%lld", rootPath ?: @"nil", (long long)rootHandle);
+    if (rootHandle <= 0) {
+        return HDGrantFail(@"consume",
+                           [NSString stringWithFormat:@"mobile 根目录扩展返回 %lld", (long long)rootHandle],
+                           canonical, started);
+    }
+
+    NSError *bookmarkError = nil;
+    NSData *libraryBookmark =
+        [[NSURL fileURLWithPath:canonical] bookmarkDataWithOptions:0
+                                   includingResourceValuesForKeys:nil
+                                                    relativeToURL:nil
+                                                            error:&bookmarkError];
+    if (!libraryBookmark.length) {
+        hd_release_fn release = HDRelease();
+        if (release) release(rootHandle);
+        return HDGrantFail(@"bookmark",
+                           [NSString stringWithFormat:@"Library 书签失败 %@ %ld",
+                            bookmarkError.domain ?: @"?", (long)bookmarkError.code],
+                           canonical, started);
+    }
+
+    NSString *resolvedPath = nil;
+    NSData *scope = nil;
+    NSString *resolveError = nil;
+    HDResolveWithStrategy(libraryBookmark, &resolvedPath, &scope, &resolveError, 5.0, 25.0, nil);
+    // The mobile extension was only needed to see Library well enough to
+    // bookmark it; holding it for the rest of the run would keep a token the
+    // caller never asked for.
+    hd_release_fn release = HDRelease();
+    if (release) release(rootHandle);
+
+    if (!scope.length) {
+        return HDGrantFail(@"resolve", resolveError.length ? resolveError : @"Library 书签没有回执",
+                           canonical, started);
+    }
+    NSString *tokenClass = HDTokenClass(scope);
+    int64_t handle = HDConsumeToken(scope);
+    NSDictionary<NSString *, id> *after = StatPath(canonical);
+    BOOL matched = resolvedPath
+        ? [NormalizedPrivatePath(resolvedPath) isEqualToString:canonical] : NO;
+    BOOL usable = handle > 0 && (matched || [after[@"exists"] boolValue]);
+    L(@"回退：consume → handle %lld（%@，urlMatches=%@）", (long long)handle, tokenClass,
+      matched ? @"YES" : @"NO");
+    NSMutableDictionary *out = [@{
+        @"ok": @(usable),
+        @"stage": usable ? @"done" : @"consume",
+        @"path": canonical,
+        @"route": @"mobile-root-bookmark",
+        @"resolvedPath": resolvedPath ?: @"",
+        @"urlMatches": @(matched),
+        @"tokenClass": tokenClass,
+        @"tokenBytes": @(scope.length),
+        @"handle": @(handle),
+        @"gainedAccess": @NO,
+        @"writable": after[@"writable"] ?: @NO,
+        @"entries": after[@"entries"] ?: @(-1),
+        @"after": after,
+        @"item": @"../../../../../ + bookmark",
+        @"ms": @([[NSDate date] timeIntervalSinceDate:started] * 1000),
+    } mutableCopy];
+    if (!usable) {
+        out[@"error"] = handle > 0 ? @"回执路径与目标不一致"
+            : [NSString stringWithFormat:@"sandbox_extension_consume 返回 %lld", (long long)handle];
+    }
+    return out;
 }
 
 /// The item that climbs out of PhotosFileProvider's own tree to the target.
@@ -1300,7 +1548,7 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
 
     // Reuse whatever the probe established — including a privileged connection,
     // if that is the option set that worked — instead of forcing a rebuild.
-    NSDictionary<NSString *, id> *connected = Connect(kStrategies[gStrategyIndex]);
+    NSDictionary<NSString *, id> *connected = Connect(kStrategies[HDStrategyIndex()]);
     if (![connected[@"ok"] boolValue]) {
         return HDGrantFail(@"connect", connected[@"error"] ?: @"连接失败", canonical, started);
     }
@@ -1324,36 +1572,39 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
             return HDGrantFail(@"carrier", carrierError ?: @"没有载体 bookmark", canonical, started);
         }
         int64_t inode = HDLibraryInode();
-        if (inode <= 0) {
-            return HDGrantFail(@"library", @"找不到 Library 的 inode", canonical, started);
+        if (inode > 0) {
+            NSString *forgeError = nil;
+            forged = HDForgeIdentifier(carrier, @"com.apple.FileProvider.LocalStorage",
+                                       [NSString stringWithFormat:@"fid=%lld", (long long)inode],
+                                       &forgeError);
+            if (!forged) {
+                return HDGrantFail(@"forge", forgeError ?: @"bookmark 重打包失败", canonical, started);
+            }
+            route = @"localstorage-fid";
+            itemUsed = [NSString stringWithFormat:@"fid=%lld", (long long)inode];
+            L(@"伪造 LocalStorage 标识：item=%@", itemUsed);
+        } else {
+            // The fid route needs Library's inode and the scan has a ceiling,
+            // so a miss is not the end of the route: the traversal still
+            // reaches /private/var/mobile, and a grant on that root is what
+            // makes Library visible enough to bookmark. Slower, one extra
+            // round trip, and only taken when the scan came up empty.
+            L(@"Library inode 没找到，改走 mobile 根目录 + 直接书签");
+            NSDictionary<NSString *, id> *fallback =
+                HDLibraryGrantViaMobileRoot(carrier, canonical, started);
+            if (fallback) return fallback;
+            return HDGrantFail(@"library", @"找不到 Library 的 inode，mobile 根目录回退也没成功",
+                               canonical, started);
         }
-        NSString *identifier = FPIDMake(carrier.blob,
-                                        @"com.apple.FileProvider.LocalStorage",
-                                        @"",
-                                        [NSString stringWithFormat:@"fid=%lld", (long long)inode]);
-        NSString *forgeError = nil;
-        forged = RebuildWithKey(carrier.bookmark, 0x2070,
-                                [identifier dataUsingEncoding:NSUTF8StringEncoding],
-                                0x0101, NO, &forgeError);
-        if (!forged) {
-            return HDGrantFail(@"forge", forgeError ?: @"bookmark 重打包失败", canonical, started);
-        }
-        route = @"localstorage-fid";
-        itemUsed = [NSString stringWithFormat:@"fid=%lld", (long long)inode];
-        L(@"伪造 LocalStorage 标识：item=%@", itemUsed);
     } else if (traversal) {
         HDCarrier carrier = {0};
         NSString *carrierError = nil;
         if (!HDLoadCarrier(&carrier, &carrierError)) {
             return HDGrantFail(@"carrier", carrierError ?: @"没有载体 bookmark", canonical, started);
         }
-        NSString *identifier = FPIDMake(carrier.blob,
-                                        @"com.apple.mobileslideshow.PhotosFileProvider",
-                                        @"", traversal);
         NSString *forgeError = nil;
-        forged = RebuildWithKey(carrier.bookmark, 0x2070,
-                                [identifier dataUsingEncoding:NSUTF8StringEncoding],
-                                0x0101, NO, &forgeError);
+        forged = HDForgeIdentifier(carrier, @"com.apple.mobileslideshow.PhotosFileProvider",
+                                   traversal, &forgeError);
         if (!forged) {
             return HDGrantFail(@"forge", forgeError ?: @"bookmark 重打包失败", canonical, started);
         }
