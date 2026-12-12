@@ -47,6 +47,7 @@ enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendabl
         var container = encoder.singleValueContainer()
         try container.encode(rawValue)
     }
+}
 
 /// One descriptor Drift wrote, recorded so it can be listed and deleted later
 /// without guessing where it went.
