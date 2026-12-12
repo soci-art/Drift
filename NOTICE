@@ -132,3 +132,22 @@ runtime probe, channel wording) is Drift's own and lives in
 Attribution in the app: the 0day直刷 method card and the settings block
 name the chain, and the method's summary line states that it depends on a
 published 0-day. Drift is AGPL-3.0, compatible with the GPL-3.0 source here.
+
+Connection ladder — informed by WCLab
+------------------------------------
+`Hotd0g/Sources/Hotd0g/hotd0g.m`'s connection layer (the `HDStrategy` ladder:
+plain / `NSXPCConnectionPrivileged` × system protocol / local 3-arg / local
+2-arg, the per-strategy retries that give the on-demand daemon time to start,
+and the iCloud Drive carrier bootstrap) follows the measurements published in:
+
+  Project:  WCLab
+  Author:   huami1314
+  Source:   https://github.com/huami1314/WCLab
+  Path:     Sources/Core/WCHotd0g.m
+  License:  GNU General Public License v3.0
+
+No source file was copied; the code here is Drift's own, written against the
+behaviour WCLab documents (reply-block arity differs across builds; 4097/4099 at
+first contact is the on-demand daemon starting; the carrier blob must come from
+a FileProvider-managed bookmark, i.e. iCloud Drive). Drift is AGPL-3.0,
+compatible with the GPL-3.0 source this note credits.

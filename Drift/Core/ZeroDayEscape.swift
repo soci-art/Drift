@@ -246,15 +246,21 @@ enum ZeroDayEscape {
             ?? (ok ? "VoiceShortcuts 握手与容器授权都通过" : "没有回应")
         var extra: [String: String] = ["stage": stage, "token": tokenClass,
                                        "entries": String(entries)]
-        let attempts = (raw["attempts"] as? [[String: Any]]) ?? []
-        if !attempts.isEmpty {
-            extra["attempts"] = attempts.map { row in
-                let index = (row["attempt"] as? NSNumber)?.intValue ?? 0
-                let passed = (row["ok"] as? NSNumber)?.boolValue ?? false
-                let control = (row["control"] as? String) ?? ""
-                return "\(index):\(passed ? "ok" : "fail")\(control.isEmpty ? "" : "(\(control))")"
-            }.joined(separator: " ")
-            extra["protocolReal"] = String((attempts.first?["protocolReal"] as? NSNumber)?.boolValue ?? false)
+        // The bridge reports one string per attempt (`s0/r1:dropped`, `s1/r1:ok`,
+        // …): which strategy, which retry, and how it ended. That is the shape a
+        // reader needs — the old per-attempt dictionaries described a ladder the
+        // bridge no longer walks.
+        if let lines = raw["attempts"] as? [String], !lines.isEmpty {
+            extra["attempts"] = lines.joined(separator: " ")
+        }
+        if let strategy = (raw["strategy"] as? NSNumber)?.intValue {
+            extra["strategy"] = String(strategy)
+        }
+        if let arity = (raw["replyArity"] as? NSNumber)?.intValue {
+            extra["replyArity"] = String(arity)
+        }
+        if let path = raw["resolvedPath"] as? String, !path.isEmpty {
+            extra["resolved"] = path
         }
         if !ok {
             // The one fact a 4097 withholds: did launchd refuse the lookup, or
