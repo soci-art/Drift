@@ -1322,12 +1322,41 @@ enum PosterBoardLocal {
 
     /// The bundle identifier a container's own metadata names, or nil.
     private static func containerIdentifier(at path: String) -> String? {
-        let metadata = path + "/.com.apple.mobile_container_manager.metadata.plist"
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: metadata)),
+        guard let data = metadataPlist(at: path),
               let plist = try? PropertyListSerialization.propertyList(
                 from: data, options: [], format: nil),
               let dictionary = plist as? [String: Any] else { return nil }
         return dictionary["MCMMetadataIdentifier"] as? String
+    }
+
+    /// The container's metadata plist, read through POSIX rather than Foundation.
+    ///
+    /// The file name starts with a dot, and Foundation's directory enumerations
+    /// skip dotted entries — reading it by name through `Data(contentsOf:)` has
+    /// been observed to be the fragile step in this area (WCLab reads it with
+    /// open/read for the same reason). `O_NOFOLLOW` because the file lives in
+    /// another app's container: a link planted there must not be followed, and
+    /// the name is a fixed one under a path the caller already authenticated.
+    private static func metadataPlist(at path: String) -> Data? {
+        let file = path + "/.com.apple.mobile_container_manager.metadata.plist"
+        let descriptor = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        while data.count < 256 * 1024 {
+            let got = chunk.withUnsafeMutableBytes { buffer -> Int in
+                guard let base = buffer.baseAddress else { return 0 }
+                return read(descriptor, base, buffer.count)
+            }
+            if got < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if got == 0 { break }
+            data.append(contentsOf: chunk[0..<got])
+        }
+        return data.isEmpty ? nil : data
     }
 
     /// Probe candidates in parallel once; retain successful consumes whose
