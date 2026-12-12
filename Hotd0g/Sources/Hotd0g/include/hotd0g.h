@@ -48,6 +48,19 @@ void hd_set_logger(void (^ _Nullable logger)(NSString *line));
 /// `ms`.
 NSDictionary<NSString *, id> *hd_probe(void);
 
+/// Drop the connection and everything built on it, so the next call rebuilds a
+/// new one. Called by the bridge itself when a handshake fails or a handler
+/// fires; exposed for the app's own "retry the channel" path.
+void hd_disconnect(void);
+
+/// Can this process reach the mach service at all, per service name?
+///
+/// Reports launchd's own verdict through a raw XPC connection: `invalid` means
+/// the lookup was refused or the name does not exist, while `reply` / `timeout`
+/// / `pending` mean a socket was handed over and any failure is above XPC.
+/// Keys: `ok`, `services` (array of `name`, `state`).
+NSDictionary<NSString *, id> *hd_reachability(void);
+
 /// Consume a sandbox extension for `path` (read-write) and return its handle.
 ///
 /// Two routes, picked by the path:

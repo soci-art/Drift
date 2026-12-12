@@ -40,6 +40,7 @@
 #import <sys/sysctl.h>
 #import <stdarg.h>
 #include <string.h>
+#import <xpc/xpc.h>
 #import <unistd.h>
 
 #import "hotd0g.h"
@@ -187,10 +188,40 @@ static void LoadPrivateFrameworks(void) {
     }
 }
 
+/// Set by the connection's own handlers. A connection whose handler fired is a
+/// corpse: handing it back on the next call reports the same failure forever,
+/// because the control call then never reaches the daemon at all. The flag is a
+/// plain int on purpose — the handlers must not take the connect lock (they can
+/// run while a caller holds it), and a lost update only costs one extra rebuild.
+static int gConnectionBroken = 0;
+
+/// Drop the connection and everything built on it. Safe with no connection.
+void hd_disconnect(void) {
+    id conn = nil;
+    [ConnectLock() lock];
+    // Drop the proxy first: messaging it after the connection is invalidated is
+    // what makes a later call trap instead of returning an error.
+    gProxy = nil;
+    conn = gConn;
+    gConn = nil;
+    gControl = @"";
+    gConnectionBroken = 0;
+    [ConnectLock() unlock];
+    @try {
+        [conn invalidate];
+    } @catch (NSException *exception) {
+        L(@"断开连接时异常：%@", exception.reason ?: @"?");
+    }
+}
+
 /// Connect once per process. A second call hands back the live proxy: the
 /// globals below are what the first proxy was built on, and releasing them
 /// under an in-flight call traps.
 static NSDictionary<NSString *, id> *Connect(void) {
+    if (gConnectionBroken) {
+        L(@"上一次连接已被系统断开，重建");
+        hd_disconnect();
+    }
     [ConnectLock() lock];
     if (gProxy && gConn) {
         [ConnectLock() unlock];
@@ -219,15 +250,25 @@ static NSDictionary<NSString *, id> *Connect(void) {
 
     // Build the interface from the daemon's REAL protocol when the framework
     // loaded, so the wire signature cannot be ours to get wrong; the local
-    // declaration is the fallback only.
+    // declaration is the fallback only. Which one was used is logged: a 4097 at
+    // the first message reads very differently depending on the answer.
     Protocol *realProtocol = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
     NSXPCInterface *interface = realProtocol
         ? [NSXPCInterface interfaceWithProtocol:realProtocol]
         : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
+    L(@"interface: %@", realProtocol ? @"VCVoiceShortcutManagerXPCInterface（系统真实协议）"
+                                     : @"本地声明（系统协议没找到）");
     [gConn setRemoteObjectInterface:interface];
-    [gConn setInterruptionHandler:^{ L(@"VoiceShortcuts 连接被中断"); }];
-    [gConn setInvalidationHandler:^{ L(@"VoiceShortcuts 连接已失效"); }];
+    [gConn setInterruptionHandler:^{
+        gConnectionBroken = 1;
+        L(@"VoiceShortcuts 连接被中断");
+    }];
+    [gConn setInvalidationHandler:^{
+        gConnectionBroken = 1;
+        L(@"VoiceShortcuts 连接已失效");
+    }];
     [gConn resume];
+    L(@"xpc: 已 resume %@", @"com.apple.siri.VoiceShortcuts.xpc");
 
     gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *error) {
         L(@"VoiceShortcuts 代理错误：%@ %ld %@", error.domain, (long)error.code,
@@ -244,12 +285,12 @@ static NSDictionary<NSString *, id> *Connect(void) {
         dispatch_semaphore_signal(semaphore);
     }];
     BOOL timedOut = dispatch_semaphore_wait(
-        semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC))) != 0;
+        semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC))) != 0;
     [ConnectLock() unlock];
     if (timedOut) {
-        L(@"CONTROL getVoiceShortcuts → 6 秒内没有回应");
+        L(@"CONTROL getVoiceShortcuts → 3.5 秒内没有回应");
         return @{ @"ok": @NO, @"protocolReal": @(realProtocol != nil),
-                  @"control": @"no reply within 6s",
+                  @"control": @"no reply within 3.5s",
                   @"error": @"VoiceShortcuts 的控制调用没有回应" };
     }
     gControl = count ? [NSString stringWithFormat:@"%@ shortcuts", count]
@@ -259,35 +300,113 @@ static NSDictionary<NSString *, id> *Connect(void) {
               @"control": gControl, @"shortcutCount": count ?: @(-1) };
 }
 
+/// Can this process reach the mach service at all, per service name?
+///
+/// This is the question a 4097 cannot answer. `xpc_connection_create_mach_service`
+/// reports launchd's own verdict through the connection's event handler: a
+/// connection that is invalidated immediately means the lookup was refused or the
+/// name does not exist, while one that stays alive means launchd handed the
+/// process a socket and the failure is above it (NSXPC encoding, or the daemon
+/// dropping the peer). Candidate spellings are probed because a rename is one of
+/// the ways a future build takes this route away.
+NSDictionary<NSString *, id> *hd_reachability(void) {
+    NSArray<NSString *> *names = @[
+        @"com.apple.siri.VoiceShortcuts.xpc",
+        @"com.apple.siri.VoiceShortcuts",
+        @"com.apple.shortcuts.VoiceShortcuts.xpc",
+    ];
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    for (NSString *name in names) {
+        __block NSString *state = @"pending";
+        xpc_connection_t connection = xpc_connection_create_mach_service(name.UTF8String, NULL, 0);
+        if (!connection) {
+            state = @"create-failed";
+        } else {
+            xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
+                if (event == XPC_ERROR_CONNECTION_INVALID) state = @"invalid";
+                else if (event == XPC_ERROR_CONNECTION_INTERRUPTED) state = @"interrupted";
+                else if (xpc_get_type(event) == XPC_TYPE_ERROR) state = @"error";
+            });
+            xpc_connection_resume(connection);
+
+            xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
+            xpc_dictionary_set_string(message, "probe", "drift");
+            dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+            xpc_connection_send_message_with_reply(
+                connection, message, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                ^(xpc_object_t reply) {
+                    if (reply == XPC_ERROR_CONNECTION_INVALID) state = @"reply-invalid";
+                    else if (reply == XPC_ERROR_CONNECTION_INTERRUPTED) state = @"reply-interrupted";
+                    else if (reply == XPC_ERROR_TIMEDOUT) state = @"timeout";
+                    else if (xpc_get_type(reply) == XPC_TYPE_ERROR) state = @"reply-error";
+                    else state = @"reply";
+                    dispatch_semaphore_signal(semaphore);
+                });
+            dispatch_semaphore_wait(semaphore,
+                                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)));
+            xpc_connection_cancel(connection);
+        }
+        L(@"可达性 %@ → %@", name, state);
+        [rows addObject:@{ @"name": name, @"state": state }];
+    }
+    return @{ @"ok": @YES, @"services": rows };
+}
+
 NSDictionary<NSString *, id> *hd_probe(void) {
     NSDate *startDate = [NSDate date];
-    NSDictionary<NSString *, id> *connected = Connect();
-    if (![connected[@"ok"] boolValue]) {
+    NSMutableArray<NSDictionary *> *attempts = [NSMutableArray array];
+    NSDictionary<NSString *, id> *last = nil;
+
+    // Three attempts, short backoff. A cold `siriactionsd` is launched on demand
+    // and the very first connection can be interrupted before it is listening;
+    // a refused lookup fails all three. Which of the two it was is what the
+    // attempt log below answers.
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        NSDictionary<NSString *, id> *connected = Connect();
+        BOOL ok = [connected[@"ok"] boolValue];
+        [attempts addObject:@{ @"attempt": @(attempt),
+                               @"ok": @(ok),
+                               @"control": connected[@"control"] ?: @"",
+                               @"error": connected[@"error"] ?: @"",
+                               @"protocolReal": connected[@"protocolReal"] ?: @NO }];
+        L(@"握手第 %d/%d 次：%@", attempt, 3, ok ? @"通过" : (connected[@"error"] ?: @"失败"));
+        if (!ok) {
+            last = connected;
+            // A failed handshake leaves a dead connection behind; drop it so the
+            // next attempt builds a new one instead of reusing the corpse.
+            hd_disconnect();
+            if (attempt < 3) usleep((useconds_t)(200000 * attempt));
+            continue;
+        }
+
+        // A real use of the capability, not a version check: grant the
+        // containers root read-only and count what comes back. This is the same
+        // call the channel makes before every write, so a pass here means the
+        // route is alive right now.
+        NSDictionary<NSString *, id> *grant = hd_grant(@"/private/var/mobile/Containers/Data/Application");
+        int64_t handle = [grant[@"handle"] longLongValue];
+        if (handle > 0) hd_release(handle);
+
         NSMutableDictionary *out = [connected mutableCopy];
+        out[@"stage"] = grant[@"ok"] ? @"done" : (grant[@"stage"] ?: @"grant");
+        out[@"tokenClass"] = grant[@"tokenClass"] ?: @"none";
+        out[@"tokenBytes"] = grant[@"tokenBytes"] ?: @0;
+        out[@"entries"] = grant[@"entries"] ?: @(-1);
+        out[@"route"] = grant[@"route"] ?: @"";
         out[@"ms"] = @([[NSDate date] timeIntervalSinceDate:startDate] * 1000);
-        out[@"stage"] = @"connect";
+        out[@"attempts"] = attempts;
+        if (![grant[@"ok"] boolValue]) {
+            out[@"ok"] = @NO;
+            out[@"error"] = grant[@"error"] ?: @"授权失败";
+        }
         return out;
     }
 
-    // A real use of the capability, not a version check: grant the containers
-    // root read-only and count what comes back. This is the same call the
-    // channel makes before every write, so a pass here means the route is
-    // alive right now.
-    NSDictionary<NSString *, id> *grant = hd_grant(@"/private/var/mobile/Containers/Data/Application");
-    int64_t handle = [grant[@"handle"] longLongValue];
-    if (handle > 0) hd_release(handle);
-
-    NSMutableDictionary *out = [connected mutableCopy];
-    out[@"stage"] = grant[@"ok"] ? @"done" : (grant[@"stage"] ?: @"grant");
-    out[@"tokenClass"] = grant[@"tokenClass"] ?: @"none";
-    out[@"tokenBytes"] = grant[@"tokenBytes"] ?: @0;
-    out[@"entries"] = grant[@"entries"] ?: @(-1);
-    out[@"route"] = grant[@"route"] ?: @"";
+    NSMutableDictionary *out = [last mutableCopy];
+    out[@"ok"] = @NO;
+    out[@"stage"] = @"connect";
     out[@"ms"] = @([[NSDate date] timeIntervalSinceDate:startDate] * 1000);
-    if (![grant[@"ok"] boolValue]) {
-        out[@"ok"] = @NO;
-        out[@"error"] = grant[@"error"] ?: @"授权失败";
-    }
+    out[@"attempts"] = attempts;
     return out;
 }
 

@@ -165,6 +165,11 @@ enum ZeroDayEscape {
         lock.unlock()
 
         installLoggerIfNeeded()
+        if force {
+            // A forced probe means "ask again for real": a reused corpse would
+            // answer with the previous failure and prove nothing.
+            disconnect()
+        }
         let started = Date()
         let raw = hd_probe()
         let ok = (raw["ok"] as? NSNumber)?.boolValue ?? false
@@ -173,9 +178,34 @@ enum ZeroDayEscape {
         let entries = (raw["entries"] as? NSNumber)?.intValue ?? -1
         let milliseconds = (raw["ms"] as? NSNumber)?.doubleValue
             ?? Date().timeIntervalSince(started) * 1000
-        let detail = (raw["error"] as? String)
+        var detail = (raw["error"] as? String)
             ?? (raw["control"] as? String)
             ?? (ok ? "VoiceShortcuts 握手与容器授权都通过" : "没有回应")
+        var extra: [String: String] = ["stage": stage, "token": tokenClass,
+                                       "entries": String(entries)]
+        let attempts = (raw["attempts"] as? [[String: Any]]) ?? []
+        if !attempts.isEmpty {
+            extra["attempts"] = attempts.map { row in
+                let index = (row["attempt"] as? NSNumber)?.intValue ?? 0
+                let passed = (row["ok"] as? NSNumber)?.boolValue ?? false
+                let control = (row["control"] as? String) ?? ""
+                return "\(index):\(passed ? "ok" : "fail")\(control.isEmpty ? "" : "(\(control))")"
+            }.joined(separator: " ")
+            extra["protocolReal"] = String((attempts.first?["protocolReal"] as? NSNumber)?.boolValue ?? false)
+        }
+        if !ok {
+            // The one fact a 4097 withholds: did launchd refuse the lookup, or
+            // was the socket handed over and the failure is above it? Recorded
+            // with the failure so the next log package answers it.
+            let rows = reachability()
+            if !rows.isEmpty {
+                let text = rows.map { "\($0.name)=\($0.state)" }.joined(separator: " ")
+                extra["reachability"] = text
+                detail += "；可达性：\(text)"
+            }
+            // A dead connection must not be reused by the next attempt.
+            disconnect()
+        }
 
         let report = Report(ok: ok, stage: stage, detail: detail, tokenClass: tokenClass,
                             entries: entries, milliseconds: milliseconds, date: Date())
@@ -190,9 +220,47 @@ enum ZeroDayEscape {
                                      path: "/private/var/mobile/Containers",
                                      detail: detail,
                                      milliseconds: milliseconds,
-                                     extra: ["stage": stage, "token": tokenClass,
-                                             "entries": String(entries)])
+                                     extra: extra)
         return report
+    }
+
+    /// Drop the bridge's XPC connection so the next attempt builds a new one.
+    ///
+    /// A connection the system already tore down still answers "cached" to the
+    /// bridge's reuse check, and every later call then reports the same 4097
+    /// without ever reaching the daemon. Both the failure path here and the
+    /// failure path of a run call this.
+    static func disconnect() {
+        hd_disconnect()
+    }
+
+    private static var cachedReachability: [(name: String, state: String)]?
+
+    /// Whether launchd lets this process reach the service at all, per name.
+    ///
+    /// A 4097 cannot say *where* the failure is; this can. Read-only, no state
+    /// change, and cached for the process: on a device where the chain is gone
+    /// it would otherwise cost three two-second waits at every launch, for an
+    /// answer that cannot change while the app runs.
+    static func reachability() -> [(name: String, state: String)] {
+        lock.lock()
+        if let cached = cachedReachability {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let raw = hd_reachability()
+        let rows = (raw["services"] as? [[String: Any]]) ?? []
+        let parsed: [(name: String, state: String)] = rows.compactMap { row in
+            guard let name = row["name"] as? String,
+                  let state = row["state"] as? String else { return nil }
+            return (name, state)
+        }
+        lock.lock()
+        if !parsed.isEmpty { cachedReachability = parsed }
+        lock.unlock()
+        return parsed
     }
 
     /// Throw the cached verdict away, so the next read asks again instead of
@@ -254,6 +322,12 @@ enum ZeroDayEscape {
                                   tokenClass: "none", entries: -1,
                                   milliseconds: milliseconds, date: Date())
             lock.unlock()
+            // A grant that failed at the transport level leaves a connection
+            // that will never answer again; drop it so the next run's probe
+            // starts from a fresh socket.
+            if stage == "connect" || stage == "resolve" {
+                disconnect()
+            }
             throw Failure.refused(stage: stage, message: message)
         }
 

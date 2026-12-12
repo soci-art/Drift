@@ -49,7 +49,9 @@ enum Diagnostics {
         let zeroDayRange = ZeroDayEscape.isSupportedOnThisDevice
             ? "在范围内（官方 \(ZeroDayEscape.floorVersion)–\(ZeroDayEscape.ceilingVersion)）"
             : "不在范围内"
-        let zeroDayProbe = ZeroDayEscape.lastReport.map { $0.summary } ?? "本进程还没探测"
+        let zeroDayProbe = ZeroDayEscape.lastReport.map { report in
+            report.ok ? report.summary : "\(report.summary) — \(report.detail)"
+        } ?? "本进程还没探测"
         lines.append("  0day直刷: \(zeroDayRange)；探测: \(zeroDayProbe)")
         let tunnelReady = await TunnelMonitor.shared.status == .ready
         let judged = DriftJudge.judge(identity: identity,
