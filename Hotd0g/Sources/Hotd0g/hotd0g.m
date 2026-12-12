@@ -34,6 +34,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <dirent.h>
+#import <fcntl.h>
 #import <errno.h>
 #import <sys/mount.h>
 #import <sys/stat.h>
@@ -1028,25 +1029,39 @@ static BOOL HDLoadCarrier(HDCarrier *outCarrier, NSString **outError) {
     static NSData *cachedBookmark;
     static NSString *cachedBlob;
     static NSString *cachedDomain;
-    static BOOL attempted;
     static NSString *cachedError;
+    static NSDate *failedAt;
     static NSLock *lock;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ lock = [NSLock new]; });
 
+    // A failed bootstrap is not a verdict on the device.
+    //
+    // The first attempt runs whenever the first grant runs, and that is often
+    // the moment launchd is still bringing `siriactionsd` up — so a failure here
+    // says "not yet", not "never". Caching it for the life of the process (which
+    // is what this did) turned one unlucky first grant into a channel that
+    // stayed dead until the app was restarted, with every later attempt
+    // reporting the same stale reason. Retry instead, but not immediately: the
+    // resolve below is the expensive part and repeated failures are exactly what
+    // launchd throttles on.
+    static const NSTimeInterval kCarrierRetryWindow = 5.0;
+
     [lock lock];
-    if (attempted) {
-        BOOL ready = cachedBookmark != nil;
-        if (outCarrier && ready) {
+    if (cachedBookmark) {
+        if (outCarrier) {
             outCarrier->bookmark = cachedBookmark;
             outCarrier->blob = cachedBlob;
             outCarrier->domain = cachedDomain;
         }
-        if (!ready && outError) *outError = cachedError ?: @"没有可用的载体 bookmark";
         [lock unlock];
-        return ready;
+        return YES;
     }
-    attempted = YES;
+    if (failedAt && -[failedAt timeIntervalSinceNow] < kCarrierRetryWindow) {
+        if (outError) *outError = cachedError ?: @"没有可用的载体 bookmark";
+        [lock unlock];
+        return NO;
+    }
 
     // A bookmark of this app's own paths carries no FileProvider identifier, so
     // it cannot supply the blob. The blob has to come from a bookmark of a file
@@ -1058,65 +1073,65 @@ static BOOL HDLoadCarrier(HDCarrier *outCarrier, NSString **outError) {
     NSString *root = @"/private/var/mobile/Library/Mobile Documents";
     NSString *cloud = [root stringByAppendingPathComponent:@"com~apple~CloudDocs"];
 
+#define HD_CARRIER_FAIL(...) \
+    do { \
+        cachedError = (__VA_ARGS__); \
+        failedAt = [NSDate date]; \
+        if (outError) *outError = cachedError; \
+        [lock unlock]; \
+        return NO; \
+    } while (0)
+
     NSString *failure = nil;
     NSData *bootstrap = HDBookmarkFor(root, &failure);
     if (!bootstrap.length) {
-        cachedError = [NSString stringWithFormat:@"Mobile Documents 书签失败：%@", failure ?: @"?"];
-        if (outError) *outError = cachedError;
-        [lock unlock];
-        return NO;
+        HD_CARRIER_FAIL([NSString stringWithFormat:@"Mobile Documents 书签失败：%@", failure ?: @"?"]);
     }
     NSString *bootstrapPath = nil;
     NSData *scope = nil;
     if (!HDResolveWithStrategy(bootstrap, &bootstrapPath, &scope, &failure, 1.6, 4.0, nil)
         || !scope.length) {
-        cachedError = [NSString stringWithFormat:@"Mobile Documents 解析失败：%@",
-                       failure ?: @"没有 scope"];
-        if (outError) *outError = cachedError;
-        [lock unlock];
-        return NO;
+        HD_CARRIER_FAIL([NSString stringWithFormat:@"Mobile Documents 解析失败：%@",
+                         failure ?: @"没有 scope"]);
     }
     int64_t handle = HDConsumeToken(scope);
     if (handle < 0) {
-        cachedError = @"Mobile Documents 的 scope 消耗失败";
-        if (outError) *outError = cachedError;
-        [lock unlock];
-        return NO;
+        HD_CARRIER_FAIL(@"Mobile Documents 的 scope 消耗失败");
     }
     L(@"载体引导：%@（handle %lld）", bootstrapPath ?: root, (long long)handle);
 
     NSData *bookmark = HDBookmarkFor(cloud, &failure);
+    // The bootstrap scope was only needed to see CloudDocs well enough to
+    // bookmark it; the bookmark carries the blob by itself. Holding the token
+    // for the rest of the process would keep a permission nothing asks for.
+    hd_release_fn release = HDRelease();
+    if (release) release(handle);
     if (!bookmark.length) {
-        cachedError = [NSString stringWithFormat:@"iCloud Drive 书签失败：%@", failure ?: @"?"];
-        if (outError) *outError = cachedError;
-        [lock unlock];
-        return NO;
+        HD_CARRIER_FAIL([NSString stringWithFormat:@"iCloud Drive 书签失败：%@", failure ?: @"?"]);
     }
     NSData *record = BMRecordFor(bookmark, 0x2070, NULL);
     if (!record.length) {
-        cachedError = @"iCloud Drive 的 bookmark 里没有 FileProvider 标识";
-        if (outError) *outError = cachedError;
-        [lock unlock];
-        return NO;
+        HD_CARRIER_FAIL(@"iCloud Drive 的 bookmark 里没有 FileProvider 标识");
     }
     NSString *identifier = [[NSString alloc] initWithData:record encoding:NSUTF8StringEncoding];
     NSArray<NSString *> *parts = [identifier componentsSeparatedByString:@"/"];
     if (parts.count < 5 || !parts[1].length) {
-        cachedError = [NSString stringWithFormat:@"载体标识格式不对：%@", identifier ?: @"?"];
-        if (outError) *outError = cachedError;
-        [lock unlock];
-        return NO;
+        HD_CARRIER_FAIL([NSString stringWithFormat:@"载体标识格式不对：%@", identifier ?: @"?"]);
     }
+#undef HD_CARRIER_FAIL
+
     cachedBookmark = bookmark;
     cachedBlob = parts[1];
     cachedDomain = parts[3];
+    failedAt = nil;
+    cachedError = nil;
     L(@"载体就绪：blob %lu 字符", (unsigned long)cachedBlob.length);
-    [lock unlock];
     if (outCarrier) {
         outCarrier->bookmark = cachedBookmark;
         outCarrier->blob = cachedBlob;
         outCarrier->domain = cachedDomain;
     }
+    [lock unlock];
     return YES;
 }
 
@@ -1349,6 +1364,26 @@ static int64_t HDConsumeToken(NSData *token) {
     return consume((const char *)terminated.bytes);
 }
 
+/// Whether the target opens right now.
+///
+/// Consuming an extension proves a token was issued, not that this process can
+/// reach the path the caller named: the receipt can name a different URL, and a
+/// token for a parent does not always carry down to a child the daemon refused.
+/// Opening the target is the only check that answers the actual question, and
+/// it is what WCLab treats as the verdict. `outErrno` keeps the reason.
+static BOOL HDTargetOpens(NSString *path, int *outErrno) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0 && errno == ENOTDIR) {
+        fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    }
+    if (fd < 0) {
+        if (outErrno) *outErrno = errno;
+        return NO;
+    }
+    close(fd);
+    return YES;
+}
+
 #pragma mark - Library through LocalStorage
 
 /// `/private/var/mobile/Library`'s inode, found once.
@@ -1488,7 +1523,9 @@ static NSDictionary<NSString *, id> *HDLibraryGrantViaMobileRoot(HDCarrier carri
     NSDictionary<NSString *, id> *after = StatPath(canonical);
     BOOL matched = resolvedPath
         ? [NormalizedPrivatePath(resolvedPath) isEqualToString:canonical] : NO;
-    BOOL usable = handle > 0 && (matched || [after[@"exists"] boolValue]);
+    int openError = 0;
+    BOOL opens = HDTargetOpens(canonical, &openError);
+    BOOL usable = handle > 0 && (opens || matched || [after[@"exists"] boolValue]);
     L(@"回退：consume → handle %lld（%@，urlMatches=%@）", (long long)handle, tokenClass,
       matched ? @"YES" : @"NO");
     NSMutableDictionary *out = [@{
@@ -1498,6 +1535,8 @@ static NSDictionary<NSString *, id> *HDLibraryGrantViaMobileRoot(HDCarrier carri
         @"route": @"mobile-root-bookmark",
         @"resolvedPath": resolvedPath ?: @"",
         @"urlMatches": @(matched),
+        @"openable": @(opens),
+        @"openErrno": @(openError),
         @"tokenClass": tokenClass,
         @"tokenBytes": @(scope.length),
         @"handle": @(handle),
@@ -1662,13 +1701,21 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
     BOOL matched = resolvedPath
         ? [NormalizedPrivatePath(resolvedPath) isEqualToString:canonical]
         : NO;
+    int openError = 0;
+    BOOL opens = HDTargetOpens(canonical, &openError);
     BOOL gained = (![before[@"listable"] boolValue] && [after[@"listable"] boolValue])
         || (![before[@"readable"] boolValue] && [after[@"readable"] boolValue]);
-    L(@"consume → handle %lld（%@，%lu 字节）；urlMatches=%@ gained=%@",
+    L(@"consume → handle %lld（%@，%lu 字节）；urlMatches=%@ opens=%@ gained=%@",
       handle, tokenClass, (unsigned long)scope.length, matched ? @"YES" : @"NO",
+      opens ? @"YES" : [NSString stringWithFormat:@"NO(errno=%d)", openError],
       gained ? @"YES" : @"NO");
+    if (!opens && matched) {
+        // The receipt named the right path but the process still cannot open it:
+        // the one combination worth seeing in a log before it costs a write.
+        L(@"回执路径与目标一致，但目标打不开（errno=%d）——这个组合以前会被当成成功", openError);
+    }
 
-    BOOL usable = handle > 0 && (matched || [after[@"exists"] boolValue]);
+    BOOL usable = handle > 0 && (opens || matched || [after[@"exists"] boolValue]);
     NSMutableDictionary *out = [@{
         @"ok": @(usable),
         @"stage": usable ? @"done" : @"consume",
@@ -1676,6 +1723,8 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
         @"route": route,
         @"resolvedPath": resolvedPath ?: @"",
         @"urlMatches": @(matched),
+        @"openable": @(opens),
+        @"openErrno": @(openError),
         @"tokenClass": tokenClass,
         @"tokenBytes": @(scope.length),
         @"handle": @(handle),
