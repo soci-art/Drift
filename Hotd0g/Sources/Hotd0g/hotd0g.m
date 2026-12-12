@@ -990,7 +990,9 @@ NSDictionary<NSString *, id> *hd_grant(NSString *path) {
     NSDate *started = [NSDate date];
     NSString *canonical = NormalizedPrivatePath(path);
 
-    NSDictionary<NSString *, id> *connected = Connect();
+    // Reuse whatever the probe established — including a privileged connection,
+    // if that is the option set that worked — instead of forcing a rebuild.
+    NSDictionary<NSString *, id> *connected = Connect(gConnOptions);
     if (![connected[@"ok"] boolValue]) {
         return HDGrantFail(@"connect", connected[@"error"] ?: @"连接失败", canonical, started);
     }
