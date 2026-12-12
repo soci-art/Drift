@@ -58,6 +58,20 @@ enum DriftLaunchTasks {
         // run needs to show in the app log.
         AppLog.write("Tunnel status: \(Tunnel.describe()) — external tunnel (LocalDevVPN) mode")
 
+        // 0day直刷's premise is a measured probe, not a version number, so the
+        // first one runs here — on a utility queue, after the first frame, where
+        // the bridge's own 6 s control timeout cannot cost the launch. The Home
+        // method row and the Settings block then show a real 可用/不可用 instead
+        // of "还没探测", and a system update that killed the chain is visible
+        // before the user picks the channel. A failed probe is logged, not
+        // surfaced: the channel simply stands down until the next attempt.
+        if ZeroDayEscape.isSupportedOnThisDevice {
+            Task.detached(priority: .utility) {
+                let report = ZeroDayEscape.probe(force: false)
+                AppLog.write("0day直刷：启动探测 \(report.summary)")
+            }
+        }
+
         // Older builds pulled the device's photos and videos into the
         // container's media store partway through a flash; feedback
         // #27 removed the step, and anything still parked there is a

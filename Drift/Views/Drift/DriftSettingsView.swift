@@ -347,11 +347,12 @@ struct DriftSettingsView: View {
     /// identity read, so when neither in-process channel is ready the
     /// block stays on the local rows and says the rest is judged on Home.
     private enum MethodStatusChannel {
-        case local, kernel, direct, airlift, restore
+        case local, zeroDay, kernel, direct, airlift, restore
 
         var title: String {
             switch self {
             case .local: return "本机直刷"
+            case .zeroDay: return "0day直刷"
             case .kernel: return "内核直刷"
             case .direct: return "免注销直刷"
             case .airlift: return "注销直刷"
@@ -363,13 +364,23 @@ struct DriftSettingsView: View {
     private var statusChannel: MethodStatusChannel {
         switch methodPick {
         case .local: return .local
+        case .zeroDay: return .zeroDay
         case .kernel: return .kernel
         case .noRespring: return .direct
         case .respring: return .airlift
         case .restore: return .restore
         case .auto:
-            return KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
-                ? .kernel : .local
+            // Same order the judge walks: the kernel band first (it asks the
+            // least), then the two on-device channels, which is what the block
+            // already named before 0day直刷 existed.
+            if KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready {
+                return .kernel
+            }
+            if WorseQueryEscape.isAvailable(deviceVersion: WorseQueryEscape.processVersion,
+                                            buildVersion: WorseQueryEscape.processBuildVersion) {
+                return .local
+            }
+            return ZeroDayEscape.isAvailable ? .zeroDay : .local
         }
     }
 
@@ -380,6 +391,7 @@ struct DriftSettingsView: View {
             && !KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
             && !WorseQueryEscape.isAvailable(deviceVersion: WorseQueryEscape.processVersion,
                                              buildVersion: WorseQueryEscape.processBuildVersion)
+            && !ZeroDayEscape.isAvailable
     }
 
     /// The status block follows the Home page's method pick live (Grace,
@@ -396,6 +408,7 @@ struct DriftSettingsView: View {
             }
             switch statusChannel {
             case .local: localStatusRows
+            case .zeroDay: zeroDayStatusRows
             case .kernel: kernelStatusRows
             case .direct: tunnelStatusRows(direct: true)
             case .airlift: tunnelStatusRows(direct: false)
@@ -449,6 +462,46 @@ struct DriftSettingsView: View {
             }
             Text("iOS 26.0–26.6.1 使用 bad_query，不需要 App Group；其余支持版本使用 worse_query，需要当前进程实际带有可打开的组。组名通过 SecTask 从当前进程的签名权限中读取。")
                 .font(.caption).foregroundStyle(.secondary)
+    }
+
+    /// 0day直刷's status block: the version gate, the runtime probe and the
+    /// activation step. The probe is the whole point of the block — on this
+    /// channel "可用" is a measured answer, not a version comparison.
+    @ViewBuilder
+    private var zeroDayStatusRows: some View {
+        let inRange = ZeroDayEscape.isSupportedOnThisDevice
+        let report = ZeroDayEscape.lastReport
+        HStack {
+            Label("系统版本", systemImage: "iphone")
+            Spacer()
+            Text("\(SystemVersionName.display(version: ZeroDayEscape.processVersion, build: ZeroDayEscape.processBuildVersion))\(inRange ? "（在范围内）" : "（不在范围内）")")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("生效方式", systemImage: "hand.tap")
+            Spacer()
+            Text("刷完上滑关闭 PosterBoard")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("运行时探测", systemImage: "waveform.path.ecg")
+            Spacer()
+            if let report {
+                Text(report.ok ? "通过" : "未通过（\(report.stage)）")
+                    .foregroundStyle(report.ok ? Color.secondary : Color.orange)
+            } else {
+                Text("还没探测")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        HStack {
+            Label("签名要求", systemImage: "signature")
+            Spacer()
+            Text("不挑签名，不需要 App Group")
+                .foregroundStyle(.secondary)
+        }
+        Text("0day直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，每次写入前先探测一次；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
+            .font(.caption).foregroundStyle(.secondary)
     }
 
     @ViewBuilder

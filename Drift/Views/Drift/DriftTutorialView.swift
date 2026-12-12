@@ -83,6 +83,7 @@ enum TutorialChannel: CaseIterable, Identifiable {
     case noRespring
     case respring
     case local
+    case zeroDay
     case kernel
     case restore
 
@@ -96,6 +97,7 @@ enum TutorialChannel: CaseIterable, Identifiable {
         case .noRespring: return "免注销直刷"
         case .respring: return "注销直刷"
         case .local: return "本机直刷"
+        case .zeroDay: return "0day直刷"
         case .kernel: return "内核直刷"
         case .restore: return "恢复刷"
         }
@@ -106,6 +108,7 @@ enum TutorialChannel: CaseIterable, Identifiable {
         case .noRespring: return "隧道写入 · 刷完即生效，无需注销"
         case .respring: return "隧道写入 · 注销后生效"
         case .local: return "本机写入，免配对、免隧道"
+        case .zeroDay: return "本机逃逸写入，免配对、免隧道、不挑签名"
         case .kernel: return "内核写入，免配对、免隧道"
         case .restore: return "备份写回 · 拉取整机备份，只换壁纸再写回"
         }
@@ -116,6 +119,7 @@ enum TutorialChannel: CaseIterable, Identifiable {
         case .noRespring: return "bolt.fill"
         case .respring: return "arrow.clockwise"
         case .local: return "iphone"
+        case .zeroDay: return "ant.fill"
         case .kernel: return "cpu"
         case .restore: return "arrow.counterclockwise.circle.fill"
         }
@@ -126,6 +130,7 @@ enum TutorialChannel: CaseIterable, Identifiable {
         case .noRespring: return .blue
         case .respring: return .purple
         case .local: return .green
+        case .zeroDay: return .teal
         case .kernel: return .orange
         case .restore: return .red
         }

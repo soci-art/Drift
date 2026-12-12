@@ -43,6 +43,14 @@ enum Diagnostics {
             buildVersion: WorseQueryEscape.processBuildVersion).rawValue
         let discoveredGroup = WorseQueryEscape.discoveredGroupIdentifier ?? "未发现可用组"
         lines.append("  本机直刷后端: \(localBackend)；发现的组: \(discoveredGroup)")
+        // 0day直刷 reports its range and its probe separately: the range is a
+        // string comparison, the probe is the only evidence the chain is still
+        // there on this build.
+        let zeroDayRange = ZeroDayEscape.isSupportedOnThisDevice
+            ? "在范围内（官方 \(ZeroDayEscape.floorVersion)–\(ZeroDayEscape.ceilingVersion)）"
+            : "不在范围内"
+        let zeroDayProbe = ZeroDayEscape.lastReport.map { $0.summary } ?? "本进程还没探测"
+        lines.append("  0day直刷: \(zeroDayRange)；探测: \(zeroDayProbe)")
         let tunnelReady = await TunnelMonitor.shared.status == .ready
         let judged = DriftJudge.judge(identity: identity,
                                       selection: PosterBoardSelection(),
@@ -286,6 +294,27 @@ enum LogPackage {
         }
         if backupFiles == 0 {
             missing.append("PosterBoard/KernelDirectDatabaseBackups（这台机器没有内核数据库备份）")
+        }
+
+        // The machine-readable half (2026-12-12): one JSON line per channel step
+        // and the last PosterBoard store snapshot. Both are small, both answer
+        // questions the prose log cannot without a regex — which step, which
+        // path, which errno, how long; and what the store, its database and
+        // PosterBoard's own preferences said about the descriptors afterwards.
+        let machineReadable: [(url: URL, name: String)] = [
+            (ChannelJournal.shared.fileURL, "channel-journal.jsonl"),
+            (AppPaths.storeDiagnostics, "store-diagnostics.json"),
+        ]
+        for entry in machineReadable {
+            guard FileManager.default.fileExists(atPath: entry.url.path) else {
+                missing.append("\(entry.name)（这台机器上还没有）")
+                continue
+            }
+            do {
+                try archive.addEntry(with: entry.name, fileURL: entry.url)
+            } catch {
+                missing.append("\(entry.name)（打包失败：\(error.localizedDescription)）")
+            }
         }
 
         if !missing.isEmpty || !truncated.isEmpty {

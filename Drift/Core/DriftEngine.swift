@@ -310,6 +310,28 @@ final class DriftEngine {
                 + "backup were needed for the write.")
             return
 
+        case .zeroDay:
+            // 0day直刷: the same on-device writer as 本机直刷, handed a
+            // different escape. No tunnel to open, no pairing record to
+            // consult, no App Group to find — the only premise is the chain's
+            // own runtime probe, which the channel runs (and fails loudly) on
+            // before it writes a single byte.
+            try checkZeroDayCanApply(posterBoard: selection, templates: [],
+                                     hasOtherPayloads: false)
+            log("PosterBoard: \(selection.describe) — on-device through the hotd0g chain")
+            let outcome = try await PosterBoardZeroDay.apply(
+                selection: selection,
+                templates: [],
+                deviceVersion: deviceVersion,
+                log: { AppLog.write($0) },
+                progress: { overall in self.logProgress("posterboard 0day", overall) })
+            lastPosterBoardEffect = outcome.effect
+            lastVerification = outcome.verification
+            log("Apply succeeded: the wallpapers are in PosterBoard's container; "
+                + "effect — \(outcome.effect.headline). The write used the on-device sandbox "
+                + "escape, so no pairing, no tunnel, no kernel chain and no App Group were needed.")
+            return
+
         case .direct, .airlift:
             // The tunnel transports need the core up (the old prepareRun's
             // readiness third). The backup-only thirds of prepareRun — the
@@ -552,6 +574,34 @@ final class DriftEngine {
         }
         let reason = InstallEnvironment.localReason(version: deviceVersion,
                                                     build: buildVersion)
+        guard reason.isEmpty else { throw DriftError(reason) }
+    }
+
+    /// Refuse a selection 0day直刷 cannot carry.
+    ///
+    /// The limits are 本机直刷's, because the writer is the same one: descriptor
+    /// folders only, no reset, no container packs, no non-wallpaper templates.
+    /// The premise is different — no App Group, no scope — so the reason line
+    /// comes from the chain's own gate and probe instead.
+    private func checkZeroDayCanApply(posterBoard: PosterBoardSelection,
+                                      templates: [TemplateFile],
+                                      hasOtherPayloads: Bool) throws {
+        if hasOtherPayloads {
+            throw DriftError("0day直刷只能写入壁纸：所选内容里还有调整、跳过设置、"
+                + "状态栏或其他模板文件，它们不会通过这条路径送达。请只保留壁纸，"
+                + "或改用其他刷入方式。")
+        }
+        if templates.contains(where: \.isContainer) {
+            throw DriftError("0day直刷只安装模板描述文件。所选模板还带有容器文件，"
+                + "这部分暂不可用。")
+        }
+        if posterBoard.fullReset || !posterBoard.resetModes.isEmpty {
+            throw DriftError("0day直刷无法重置 PosterBoard 库——它只会添加壁纸。")
+        }
+        if posterBoard.tendies.contains(where: \.isUnsafeContainer) {
+            throw DriftError("暂不可用")
+        }
+        let reason = ZeroDayEscape.unavailableReason
         guard reason.isEmpty else { throw DriftError(reason) }
     }
 

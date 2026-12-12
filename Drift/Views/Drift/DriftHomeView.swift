@@ -91,7 +91,7 @@ struct DriftHomeView: View {
         }
         // The in-process route is the one path that does not need a pairing
         // record; every other mode still does.
-        return (session.paired || judgement.mode == .worseQuery)
+        return (session.paired || judgement.mode.isOnDevice)
             && !selection.tendies.isEmpty && !overLimit && !session.running
     }
     /// The kernel channel's system-version and model compatibility.
@@ -617,8 +617,10 @@ struct DriftHomeView: View {
             }
             if manualPick == .kernel || judgement.useKernel {
                 NativeNote("内核直刷写完会打开 PosterBoard，上滑关掉它就能生效，也可以用下面的「注销」。")
-            } else if judgement.mode == .worseQuery {
-                NativeNote("本机直刷不用配对文件、不用开隧道。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。")
+            } else if judgement.mode.isOnDevice {
+                NativeNote(judgement.mode == .zeroDay
+                    ? "0day直刷不用配对文件、不用开隧道，也不挑签名。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。"
+                    : "本机直刷不用配对文件、不用开隧道。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。")
             } else if !session.paired {
                 NativeNote("隧道通道要先导入配对文件，本机直刷不用。iOS 26.0–26.6.1 不挑签名、不用组；其他版本需要带能用的组。")
             } else if selection.tendies.isEmpty && !imports.isEmpty {
@@ -802,7 +804,7 @@ struct DriftHomeView: View {
             // every local flash (the flash itself takes ~0.2 s).
             var checked = DriftJudge.judge(identity: identity, selection: runSelection,
                                            pick: manualPick, tunnelReady: tunnelReady)
-            if checked.isBlocked || checked.mode != .worseQuery {
+            if checked.isBlocked || !checked.mode.isOnDevice {
                 // Anything else still re-checks before touching
                 // anything: refresh the device identity when a tunnel
                 // is configured, then re-run the judgement on the

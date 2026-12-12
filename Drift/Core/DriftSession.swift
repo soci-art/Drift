@@ -480,7 +480,7 @@ final class DriftSession: ObservableObject {
             return (false, "已有一轮刷入正在进行", nil)
         }
         flashCover = true
-        flashStage = (mode == .worseQuery) ? "正在定位壁纸商店，第一次会慢一些" : nil
+        flashStage = mode.isOnDevice ? "正在定位壁纸商店，第一次会慢一些" : nil
         coverShowsProgress = (mode == .backup)
         defer { flashCover = false; flashStage = nil; coverShowsProgress = false }
         lastEffect = nil
@@ -579,7 +579,7 @@ final class DriftSession: ObservableObject {
                 Set($0.expected.map { String($0.split(separator: "/").first ?? "") })
                     .sorted().joined(separator: "、")
             }
-            let iosVersion = (mode == .worseQuery) ? WorseQueryEscape.processVersion
+            let iosVersion = mode.isOnDevice ? WorseQueryEscape.processVersion
                 : (identity.version.isEmpty ? WorseQueryEscape.processVersion : identity.version)
             ApplyHistory.record(mode: selectedLabel,
                                 success: true,
@@ -594,7 +594,7 @@ final class DriftSession: ObservableObject {
             // selection on success (this session only ever holds a copy).
             errorText = nil
             switch mode {
-            case .worseQuery:
+            case .worseQuery, .zeroDay:
                 let launch = await PosterBoardLaunch.bringToFront()
                 let hint = launch.opened
                     ? "已打开 PosterBoard 以刷新集合，请在应用切换器里上滑结束它，然后检查锁定屏幕壁纸选择器。"
@@ -625,7 +625,7 @@ final class DriftSession: ObservableObject {
         } catch {
             if let failure = error as? TransportFailure, failure.isCancellation {
                 DriftEngine.shared.log("run cancelled")
-                let iosVersion = (mode == .worseQuery) ? WorseQueryEscape.processVersion
+                let iosVersion = mode.isOnDevice ? WorseQueryEscape.processVersion
                 : (identity.version.isEmpty ? WorseQueryEscape.processVersion : identity.version)
                 ApplyHistory.record(mode: selectedLabel, success: false, error: "已取消",
                                     device: identity.describe,
@@ -635,7 +635,7 @@ final class DriftSession: ObservableObject {
             }
             DriftEngine.shared.log("posterboard apply failed: \(error.localizedDescription)")
             let message = Self.flashFailureMessage(error: error, selection: selection)
-            let iosVersion = (mode == .worseQuery) ? WorseQueryEscape.processVersion
+            let iosVersion = mode.isOnDevice ? WorseQueryEscape.processVersion
                 : (identity.version.isEmpty ? WorseQueryEscape.processVersion : identity.version)
             ApplyHistory.record(mode: selectedLabel, success: false, error: message,
                                 device: identity.describe,
@@ -1027,6 +1027,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
     case noRespring
     case respring
     case local
+    case zeroDay
     case kernel
     case restore
 
@@ -1038,6 +1039,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
         case .noRespring: return "免注销直刷"
         case .respring: return "注销直刷"
         case .local: return "本机直刷"
+        case .zeroDay: return "0day直刷"
         case .kernel: return "内核直刷"
         case .restore: return "恢复刷"
         }
@@ -1051,6 +1053,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
         case .noRespring: return "隧道写入 · 刷完即生效，无需注销"
         case .respring: return "隧道写入 · 注销后生效"
         case .local: return "本机写入，免配对、免隧道"
+        case .zeroDay: return "本机逃逸写入，免配对、免隧道、不挑签名"
         case .kernel: return "内核写入，免配对、免隧道、不要求签名"
         case .restore: return "通过恢复方式刷入壁纸"
         }
@@ -1065,6 +1068,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
         case .noRespring: return .direct
         case .respring: return .airlift
         case .local: return .worseQuery
+        case .zeroDay: return .zeroDay
         }
     }
 
@@ -1075,6 +1079,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
         case "noRespring": return .noRespring
         case "respring": return .respring
         case "local": return .local
+        case "zeroDay": return .zeroDay
         case "kernel": return .kernel
         case "restore": return .restore
         default: return .auto
@@ -1137,6 +1142,8 @@ enum DriftJudge {
         let localReady: Bool
         let localWhy: String
         let localSealed: Bool
+        let zeroDayReady: Bool
+        let zeroDayWhy: String
         let directReady: Bool
         let directWhy: String
         let respringReady: Bool
@@ -1150,6 +1157,7 @@ enum DriftJudge {
             case .direct: return directReady
             case .airlift: return respringReady
             case .worseQuery: return localReady
+            case .zeroDay: return zeroDayReady
             }
         }
 
@@ -1159,6 +1167,7 @@ enum DriftJudge {
             case .direct: return directWhy
             case .airlift: return respringWhy
             case .worseQuery: return localWhy
+            case .zeroDay: return zeroDayWhy
             }
         }
     }
@@ -1244,6 +1253,14 @@ enum DriftJudge {
         let localSealed = !localReady
             && WorseQueryEscape.isSupported(deviceVersion: appVersion,
                                             buildVersion: appBuild)
+        // 0day直刷 judges the same system but has its own gate: a wider version
+        // range and a runtime probe instead of a signing requirement. The probe
+        // is cached per process, so this stays cheap on every redraw; a first
+        // verdict of "unknown" reads as available, and the run itself probes
+        // again before it writes anything.
+        let zeroDaySupported = ZeroDayEscape.isSupported(version: appVersion)
+        let zeroDayReady = zeroDaySupported && ZeroDayEscape.isAvailable
+        let zeroDayWhy = zeroDayReady ? "" : ZeroDayEscape.unavailableReason
 
         var tunnelMissing: String?
         if !PairingRecord.isInstalled {
@@ -1305,6 +1322,8 @@ enum DriftJudge {
             localReady: localReady,
             localWhy: localWhy,
             localSealed: localSealed,
+            zeroDayReady: zeroDayReady,
+            zeroDayWhy: zeroDayWhy,
             directReady: directReady,
             directWhy: directWhy,
             respringReady: respringReady,
@@ -1328,7 +1347,7 @@ enum DriftJudge {
     /// How a channel makes the wallpaper visible, in the user's terms.
     static func expectedEffect(for mode: PosterBoardApplyMode) -> String {
         switch mode {
-        case .worseQuery:
+        case .worseQuery, .zeroDay:
             return "写完提示：打开应用切换器，上滑关闭 PosterBoard，系统重新拉起后生效"
         case .direct:
             return "免注销：只重启 PosterBoard；刷新未确认时只提示，可手动注销"
@@ -1354,6 +1373,13 @@ enum DriftJudge {
                 effect: expectedEffect(for: .worseQuery),
                 sealed: p.localSealed),
             DriftModeAvailability(
+                mode: .zeroDay,
+                available: p.zeroDayReady,
+                reason: p.zeroDayReady
+                    ? "可用：iOS \(p.appVersion)，运行时探测通过，不挑签名"
+                    : p.zeroDayWhy,
+                effect: expectedEffect(for: .zeroDay)),
+            DriftModeAvailability(
                 mode: .direct,
                 available: p.directReady,
                 reason: p.directReady
@@ -1374,7 +1400,7 @@ enum DriftJudge {
     /// first. Restore is not in this order — it is a separate sealed entry and
     /// is never substituted.
     private static func firstAvailable(_ p: Premises) -> PosterBoardApplyMode? {
-        for mode in [PosterBoardApplyMode.worseQuery, .direct, .airlift]
+        for mode in [PosterBoardApplyMode.worseQuery, .zeroDay, .direct, .airlift]
         where p.isAvailable(mode) {
             return mode
         }
@@ -1385,6 +1411,8 @@ enum DriftJudge {
         switch mode {
         case .worseQuery:
             return "自动选择：走本机直刷——在 App 内直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
+        case .zeroDay:
+            return "自动选择：走 0day直刷——借 VoiceShortcuts 的沙盒越权在 App 内写进商店容器，不用配对、不用隧道、不挑签名；刷完按提示关闭 PosterBoard 生效"
         case .direct:
             return "自动选择：走免注销直刷——隧道事务写入后只重启 PosterBoard，不注销"
         case .airlift:
@@ -1398,6 +1426,8 @@ enum DriftJudge {
         switch mode {
         case .worseQuery:
             return "已手动选择本机直刷：在 App 内直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
+        case .zeroDay:
+            return "已手动选择 0day直刷：在 App 内借沙盒越权直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
         case .direct:
             return "已手动选择免注销直刷：隧道事务写入后只重启 PosterBoard，不注销"
         case .airlift:

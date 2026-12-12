@@ -114,6 +114,26 @@ enum PosterBoardManagement {
         return (container, store, report.structureVersions)
     }
 
+    /// The on-device escape this page should open the store with.
+    ///
+    /// 本机直刷 stays first while it is usable: it is the older route and the
+    /// one most receipts come from. 0day直刷 takes over when it is not — the
+    /// bands where `worse_query` is out of range or sealed by the signing are
+    /// exactly the bands the 0day channel covers. Both write the same store, so
+    /// a receipt from either channel can be listed and deleted through either
+    /// escape; the receipt's own channel only decides the label.
+    static func onDeviceEscape() -> (any StoreEscape)? {
+        if WorseQueryEscape.isAvailable(
+            deviceVersion: WorseQueryEscape.processVersion,
+            buildVersion: WorseQueryEscape.processBuildVersion) {
+            return WorseQueryStoreEscape()
+        }
+        if ZeroDayEscape.isAvailable {
+            return ZeroDayStoreEscape()
+        }
+        return nil
+    }
+
     /// Compare every receipt with the store in its own channel. Local receipts
     /// are checked on disk; tunnel receipts by enumerating the device store
     /// when the tunnel premises are present.
@@ -121,7 +141,11 @@ enum PosterBoardManagement {
                           tunnelReady: Bool,
                           log: @escaping @Sendable (String) -> Void) async -> [String: PosterBoardReconcileState] {
         var states: [String: PosterBoardReconcileState] = [:]
-        let local = receipts.filter { $0.resolvedChannel == .local }
+        // Both on-device channels share the store and the receipt journal, so
+        // one pass covers them; only the label differs.
+        let local = receipts.filter {
+            $0.resolvedChannel == .local || $0.resolvedChannel == .zeroDay
+        }
         let tunnel = receipts.filter { $0.resolvedChannel.isTunnel }
 
         let kernel = receipts.filter { $0.resolvedChannel == .kernel }
@@ -140,14 +164,21 @@ enum PosterBoardManagement {
         }
 
         if !local.isEmpty {
+            guard let escape = onDeviceEscape() else {
+                for receipt in local {
+                    states[receipt.id] = .unknown("两条本机通道现在都不可用，这次没有核对。")
+                }
+                return states
+            }
             do {
-                let present = try await PosterBoardLocal.existingReceiptIDs(local, log: log)
+                let present = try await PosterBoardLocal.existingReceiptIDs(
+                    local, escape: escape, log: log)
                 for receipt in local {
                     states[receipt.id] = present.contains(receipt.id) ? .inStore : .absent
                 }
             } catch {
                 for receipt in local {
-                    states[receipt.id] = .unknown("本机商店打不开：\(error.localizedDescription)")
+                    states[receipt.id] = .unknown("\(escape.channelName)商店打不开：\(error.localizedDescription)")
                 }
             }
         }
@@ -264,8 +295,11 @@ enum PosterBoardManagement {
                 message: "已删除并核验不在册：\(receipt.pack) 的描述符已从商店移除。打开应用切换器，向上轻扫关闭 PosterBoard 后生效。",
                 channel: .kernel)
 
-        case .local:
-            try await PosterBoardLocal.delete(receipt: receipt, log: log)
+        case .local, .zeroDay:
+            guard let escape = onDeviceEscape() else {
+                throw DriftError("两条本机通道现在都用不了：本机直刷不在支持范围或没有可用的 App Group，0day直刷的探测也没通过。")
+            }
+            try await PosterBoardLocal.delete(receipt: receipt, escape: escape, log: log)
             record(receipt, success: true,
                    verification: "本机删除后：目录已不在商店",
                    logSlice: collected.text)
@@ -577,12 +611,11 @@ enum PosterBoardManagement {
             }
         }
 
-        let localAvailable = WorseQueryEscape.isAvailable(
-            deviceVersion: WorseQueryEscape.processVersion,
-            buildVersion: WorseQueryEscape.processBuildVersion)
-        if localAvailable {
+        let onDevice = onDeviceEscape()
+        if let escape = onDevice {
             do {
-                let (container, items) = try await PosterBoardLocal.enumerateLocalStore(log: log)
+                let (container, items) = try await PosterBoardLocal.enumerateLocalStore(
+                    escape: escape, log: log)
                 let entries = items.map { item in
                     ManagedEntry(
                         id: "\(item.provider)/\(item.uuid)/\(item.generation)",
@@ -593,7 +626,7 @@ enum PosterBoardManagement {
                         generation: item.generation,
                         containerPath: container)
                 }
-                return (entries, "本机", nil)
+                return (entries, escape.channelName, nil)
             } catch {
                 let message = error.localizedDescription
                 return ([], "本机", message.hasPrefix("这次没找到壁纸商店")
@@ -722,9 +755,7 @@ enum PosterBoardManagement {
         let collected = DeletionLog(forward: log)
         let log = collected.sink
         let tunnelAvailable = tunnelReady && !identityVersion.isEmpty
-        let localAvailable = WorseQueryEscape.isAvailable(
-            deviceVersion: WorseQueryEscape.processVersion,
-            buildVersion: WorseQueryEscape.processBuildVersion)
+        let onDevice = onDeviceEscape()
 
         if tunnelAvailable {
             let json = try await Airlift.posterStoreDelete(
@@ -768,10 +799,10 @@ enum PosterBoardManagement {
             return (confirmed, message, "隧道")
         }
 
-        if localAvailable {
+        if let escape = onDevice {
             try await PosterBoardLocal.deleteManagedDescriptor(
                 provider: entry.provider, uuid: entry.uuid,
-                generation: entry.generation, log: log)
+                generation: entry.generation, escape: escape, log: log)
             // #161: no auto-open here any more. The management view prompts
             // first — keyed to how the wallpaper was flashed — and only acts
             // when the user taps.
@@ -831,7 +862,8 @@ enum PosterBoardManagement {
         // is one, this device's own version otherwise. Never empty:
         // "未知系统" must be impossible, the log package depends on it.
         let tunnelVersion = DeviceIdentityMonitor.shared.current.version
-        let ios = (receipt.resolvedChannel == .local || receipt.resolvedChannel == .kernel)
+        let ios = (receipt.resolvedChannel == .local || receipt.resolvedChannel == .zeroDay
+                   || receipt.resolvedChannel == .kernel)
             ? WorseQueryEscape.processVersion
             : (tunnelVersion.isEmpty ? WorseQueryEscape.processVersion : tunnelVersion)
         // #308: the record names the pack file the wallpaper came

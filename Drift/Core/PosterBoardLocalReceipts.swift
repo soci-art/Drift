@@ -10,6 +10,11 @@ enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendabl
     /// so the management page can list and delete them like the
     /// other channels'. On-device like 本机直刷, NOT a tunnel.
     case kernel = "内核直刷"
+    /// 0day直刷 (2026-12-12): the hotd0g chain's writes. On-device like
+    /// 本机直刷 — same store, same paths, same delete route — and recorded
+    /// separately so the log and the management page can say which of the two
+    /// escapes produced a descriptor.
+    case zeroDay = "0day直刷"
 
     var isTunnel: Bool { self == .direct || self == .airlift }
 }
@@ -66,9 +71,14 @@ enum PosterBoardLocalReceipts {
 
     /// Append one placed descriptor. Recording never changes the apply result:
     /// a write that landed stays landed even if the journal cannot be saved.
-    static func remember(_ placed: PosterBoardLocal.Placed) {
+    ///
+    /// `channel` is the escape that wrote it: both on-device channels share
+    /// this journal, and the management page reads the channel to decide which
+    /// escape to open the store with.
+    static func remember(_ placed: PosterBoardLocal.Placed,
+                         channel: PosterBoardReceiptChannel = .local) {
         remember(pack: placed.pack,
-                 channel: .local,
+                 channel: channel,
                  extensionID: placed.extensionID,
                  generation: generation(from: placed.parent),
                  folderName: placed.folderName,

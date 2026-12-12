@@ -363,7 +363,7 @@ struct DecodedVideoPickerView: View {
         var checked = DriftJudge.judge(
             identity: identity, selection: videoSelection, pick: manualPick,
             tunnelReady: tunnelMonitor.status == .ready)
-        if checked.isBlocked || checked.mode != .worseQuery {
+        if checked.isBlocked || !checked.mode.isOnDevice {
             if session.paired { await session.refreshIdentity() }
             checked = DriftJudge.judge(
                 identity: identity, selection: videoSelection, pick: manualPick,

@@ -103,6 +103,13 @@ struct DriftTutorialChannelView: View {
                 "系统在 iOS 26.0 正式版到 iOS 27.2.1 正式版之间；iOS 27.2 beta 1 / beta 2、iOS 27.3 beta 1 也行",
                 "不用配对、不用隧道，也不用连 Wi-Fi",
             ]
+        case .zeroDay:
+            return [
+                "系统在 iOS 15.0 到 iOS 27.3 之间（含 27.3 RC）",
+                "不用配对、不用隧道，也不用连 Wi-Fi",
+                "签名不限：哪种签名装的都行，也不用 App Group",
+                "每次刷入前 Drift 会先探测一次这条通道还在不在；探测不过就刷不了",
+            ]
         case .noRespring, .respring:
             return [
                 "配对文件（先配对一次，之后一直能用）",
@@ -141,7 +148,7 @@ struct DriftTutorialChannelView: View {
             ]
         }
         let third = switch channel {
-        case .noRespring, .local, .kernel, .restore:
+        case .noRespring, .local, .zeroDay, .kernel, .restore:
             "点「刷入」，等它写完（手机保持解锁，别切走）"
         case .respring:
             "点「刷入」，等它写完（手机保持解锁，别切走；写完会提示你注销）"
@@ -157,6 +164,18 @@ struct DriftTutorialChannelView: View {
         let pickWallpaper = ("刷完了，去哪里设置壁纸？",
                              "长按锁屏，或者打开「设置 → 墙纸」，刚刷的壁纸就在列表里，点它设成当前壁纸就行。")
         switch channel {
+        case .zeroDay:
+            return [
+                ("选了 0day直刷，却说不可用？",
+                 "这条通道靠一个已经公开的系统漏洞（hotd0g）。系统更新把它补掉之后，刷入前那次探测就会失败——界面上写的就是那次探测的结果。换回本机直刷、内核直刷或恢复刷，看哪条还能用。"),
+                ("老系统的手机也能用吗？",
+                 "能。它覆盖 iOS 15.0 到 27.3，比本机直刷宽；本机直刷和内核对不上系统的机型，通常还能走这条。"),
+                ("刷完没有自己生效？",
+                 "和本机直刷一样：刷完打开 PosterBoard，再从应用切换器上滑把它关掉，系统重新拉起时会重读商店。"),
+                ("它会不会动到别的 App？",
+                 "不会。它只是借系统服务的越权拿到壁纸商店容器的读写权限，写的还是 Drift 自己的描述符目录，别的 App 的数据不碰。"),
+                pickWallpaper,
+            ]
         case .local:
             return [
                 ("提示「没有能用的组」？",
@@ -328,8 +347,8 @@ struct DriftTutorialChannelView: View {
                     "回来之后，长按锁屏（或打开「设置 → 墙纸」），在列表里选刚刷的这张，设成当前壁纸",
                 ], tint: .purple)
             }
-        case .local:
-            heroCard(tint: .blue, icon: "hand.tap.fill",
+        case .local, .zeroDay:
+            heroCard(tint: channel == .zeroDay ? .teal : .blue, icon: "hand.tap.fill",
                      title: "把壁纸界面从后台划掉") {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("刷完后，壁纸界面会自动打开，就是锁屏那个界面。接下来：")

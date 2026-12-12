@@ -53,6 +53,7 @@ enum DriftTutorialStates {
         case .noRespring: return .direct
         case .respring: return .airlift
         case .local: return .worseQuery
+        case .zeroDay: return .zeroDay
         case .kernel, .restore: return nil
         }
     }
@@ -79,7 +80,9 @@ enum DriftTutorialStates {
             case .respring:
                 Airlift.isSupported(deviceVersion: identity.version,
                                     buildVersion: identity.buildVersion)
-            case .local, .kernel, .restore:
+            case .local, .zeroDay, .kernel, .restore:
+                // On-device channels (and the kernel route) never need the
+                // tunnel trio, so their gate cannot be closed by it.
                 true
             }
             // The session layer closes two tunnel bands the channels'

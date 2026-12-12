@@ -32,6 +32,11 @@ let package = Package(
         // Objective-C, separately licensed (GPL-3.0, compatible with this
         // app's AGPL-3.0) and not part of the vendored golden-nugget stack.
         .package(path: "WorseQuery"),
+        // hotd0g (lostfnm/hotd0g), the VoiceShortcuts sandbox escape that backs
+        // 0day直刷. Its own package for the same two reasons WorseQuery has one:
+        // it is Objective-C, and it is GPL-3.0 (compatible with this app's
+        // AGPL-3.0) rather than part of the vendored stack.
+        .package(path: "Hotd0g"),
         // The iOS 17/18 kernel chain for 内核直刷 (#319): self-contained
         // Objective-C, GPL-3.0 (compatible with this app's AGPL-3.0),
         // sourced from QuinnTang74/3106. Its own package for the same
@@ -58,6 +63,10 @@ let package = Package(
                 // to write into PosterBoard's container without a pairing
                 // record or a tunnel.
                 .product(name: "WorseQuery", package: "WorseQuery"),
+                // The VoiceShortcuts escape, used by `PosterBoardZeroDay` to
+                // write into PosterBoard's container on the bands where
+                // `worse_query` is sealed or out of range.
+                .product(name: "Hotd0g", package: "Hotd0g"),
                 // The kernel direct channel's chain and sandbox escape.
                 .product(name: "KernelDirect", package: "KernelDirect"),
             ],
@@ -71,6 +80,10 @@ let package = Package(
                 // is the repository root, so without this SwiftPM treats the
                 // package's C sources as unhandled resources of the app.
                 "WorseQuery",
+                // Same rule as WorseQuery: its own local package, linked as
+                // a dependency; without this the ObjC sources would be
+                // treated as unhandled resources of the app target.
+                "Hotd0g",
                 // Same rule as WorseQuery: its own local package, linked as
                 // a dependency; without this the ObjC sources would be
                 // treated as unhandled resources of the app target.
