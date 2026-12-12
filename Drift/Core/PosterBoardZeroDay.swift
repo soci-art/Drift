@@ -60,15 +60,18 @@ enum PosterBoardZeroDay {
                     "signing": ZeroDayEscape.signing().summary])
 
         progress(1)
-        // Two probes, 300 ms apart. The daemon is started on demand, and a
-        // single 4097 while launchd brings it up is expected — the second probe
-        // lands on a live service. Only two failures stand the run down.
-        var report = await probeOffMainThread(log: log)
-        if !report.ok {
-            log("Hotd0g直刷：第一次探测没通过（\(report.stage)），300 ms 后重试")
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            report = await probeOffMainThread(log: log)
-        }
+        // One probe, not two. A second one 300 ms later used to sit here as a
+        // second chance for a daemon launchd was still starting — but the probe
+        // now answers from its own failure window (30 s), so that second call
+        // returns the first verdict without reaching the service at all. It
+        // cannot succeed, and it is not free either: it re-enters the bridge
+        // and the journal for an answer already known.
+        //
+        // The real second chance is the probe's own scheduled recovery, which
+        // waits past the window before asking again — the only retry that can
+        // land on a daemon that has come up. A run started before then stands
+        // down with the stage it got, which is what the user needs to see.
+        let report = await probeOffMainThread(log: log)
         guard report.ok else {
             ChannelJournal.shared.endRun(channel: title, outcome: "probe-failed",
                                          detail: "\(report.stage)：\(report.detail)",
