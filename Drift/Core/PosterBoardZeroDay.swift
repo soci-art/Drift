@@ -56,10 +56,19 @@ enum PosterBoardZeroDay {
         ChannelJournal.shared.beginRun(
             channel: title,
             selection: selectionLabel,
-            extra: ["probe": ZeroDayEscape.lastReport?.summary ?? "未探测"])
+            extra: ["probe": ZeroDayEscape.lastReport?.summary ?? "未探测",
+                    "signing": ZeroDayEscape.signing().summary])
 
         progress(1)
-        let report = await probeOffMainThread(log: log)
+        // Two probes, 300 ms apart. The daemon is started on demand, and a
+        // single 4097 while launchd brings it up is expected — the second probe
+        // lands on a live service. Only two failures stand the run down.
+        var report = await probeOffMainThread(log: log)
+        if !report.ok {
+            log("0day直刷：第一次探测没通过（\(report.stage)），300 ms 后重试")
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            report = await probeOffMainThread(log: log)
+        }
         guard report.ok else {
             ChannelJournal.shared.endRun(channel: title, outcome: "probe-failed",
                                          detail: "\(report.stage)：\(report.detail)",

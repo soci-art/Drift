@@ -601,8 +601,12 @@ final class DriftEngine {
         if posterBoard.tendies.contains(where: \.isUnsafeContainer) {
             throw DriftError("暂不可用")
         }
-        let reason = ZeroDayEscape.unavailableReason
-        guard reason.isEmpty else { throw DriftError(reason) }
+        // Only the version is a hard stop here. A failed probe is not: the run
+        // probes again (twice) and reports what it measured, which is more useful
+        // than refusing on a verdict from an earlier moment.
+        guard ZeroDayEscape.isSupportedOnThisDevice else {
+            throw DriftError(ZeroDayEscape.unavailableReason)
+        }
     }
 
     /// Run the AirLift PosterBoard injection, reporting through the run log.

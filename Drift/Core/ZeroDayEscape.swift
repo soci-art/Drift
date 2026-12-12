@@ -56,11 +56,16 @@ enum ZeroDayEscape {
         let entries: Int
         let milliseconds: Double
         let date: Date
+        /// Which connection recipe worked (0 = default + system protocol), and
+        /// the reply arity it settled on. Nil when the probe never got that far.
+        var strategy: Int? = nil
+        var arity: Int? = nil
 
         var summary: String {
             let state = ok ? "可用" : "不可用（\(stage)）"
-            return "\(state) · 令牌 \(tokenClass) · 容器枚举 \(entries >= 0 ? "\(entries) 项" : "未读到")"
-                + String(format: " · %.0f ms", milliseconds)
+            var text = "\(state) · 令牌 \(tokenClass)"
+            if let strategy { text += " · s\(strategy)/arity\(arity ?? -1)" }
+            return text + String(format: " · %.0f ms", milliseconds)
         }
     }
 
@@ -319,8 +324,10 @@ enum ZeroDayEscape {
             disconnect()
         }
 
-        let report = Report(ok: ok, stage: stage, detail: detail, tokenClass: tokenClass,
+        var report = Report(ok: ok, stage: stage, detail: detail, tokenClass: tokenClass,
                             entries: entries, milliseconds: milliseconds, date: Date())
+        report.strategy = (raw["strategy"] as? NSNumber)?.intValue
+        report.arity = (raw["replyArity"] as? NSNumber)?.intValue
         lock.lock()
         cachedReport = report
         lock.unlock()

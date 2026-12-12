@@ -1558,6 +1558,21 @@ enum DriftJudge {
                            notice: "恢复刷现在用不了：\(p.restoreWhy)。")
         }
 
+        if pick == .zeroDay {
+            // Version is the only hard gate for a manual pick. A failed probe is
+            // advice: it can be a transient 4097 while the daemon starts, and the
+            // run probes again before it writes. Blocking here turned one bad
+            // probe into "the channel cannot be chosen at all".
+            if ZeroDayEscape.isSupportedOnThisDevice {
+                let note = p.zeroDayReady
+                    ? manualReason(.zeroDay)
+                    : "已手动选择 0day直刷：上次探测没通过（\(ZeroDayEscape.unavailableReason)），刷入前会重新探测。"
+                return judged(.zeroDay, note)
+            }
+            return blocked("你手动选了0day直刷：\(ZeroDayEscape.unavailableReason)手动选定后不会自动改走别的通道。",
+                           notice: "0day直刷现在不可用。")
+        }
+
         if let channel = pick.channel {
             if p.isAvailable(channel) {
                 return judged(channel, manualReason(channel))

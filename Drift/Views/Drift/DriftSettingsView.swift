@@ -497,8 +497,21 @@ struct DriftSettingsView: View {
         HStack {
             Label("签名要求", systemImage: "signature")
             Spacer()
-            Text("不挑签名，不需要 App Group")
+            Text("不需要 App Group；bundle id 必须是证书的 App ID")
                 .foregroundStyle(.secondary)
+        }
+        HStack(alignment: .top) {
+            Label("当前签名", systemImage: "checkmark.seal")
+            Spacer()
+            let signing = ZeroDayEscape.signing()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(signing.bundleID.isEmpty ? "未读到" : signing.bundleID)
+                    .font(.caption.monospaced())
+                Text(signing.matchesBundle ? "与证书 App ID 匹配" : "与证书 App ID 不匹配")
+                    .font(.caption2)
+                    .foregroundStyle(signing.matchesBundle ? Color.secondary : Color.orange)
+                    .multilineTextAlignment(.trailing)
+            }
         }
         Text("0day直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，每次写入前先探测一次；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
             .font(.caption).foregroundStyle(.secondary)
