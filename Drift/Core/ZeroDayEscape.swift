@@ -1,7 +1,7 @@
 import Foundation
 import Hotd0g
 
-/// Hotd0g直刷's escape: the hotd0g chain, driven from inside this app.
+/// 0day直刷's escape: the hotd0g chain, driven from inside this app.
 ///
 /// ## What it is
 ///
@@ -115,35 +115,29 @@ enum ZeroDayEscape {
         var errorDescription: String? {
             switch self {
             case .unsupportedSystem(let version):
-                return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
+                return "0day直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
                     + (version.isEmpty ? "未知系统" : "iOS \(version)") + "。"
                     + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
             case .probeFailed(let report):
                 let hint: String
-                if report.detail.contains("签名不匹配") {
-                    // Nothing about the system or the daemon can be concluded
-                    // while the app id and the bundle id disagree.
-                    hint = "先解决签名：这个构建的 bundle id 与证书里的 App ID 对不上，"
-                        + "系统会在连接层直接拒绝。按证书的 App ID 重新签名后再试；"
-                        + "签名一致后仍然失败，才轮到系统把这条链补掉。"
-                } else if report.detail.contains("no pid") {
-                    // The raw connection came back with no peer process at all:
-                    // launchd answered the name but never started the job, and
-                    // the first message dies with 4097. Nothing on this side can
-                    // change that.
-                    hint = "服务进程根本没有启动（pid 0）：名字在、查询被允许，但 launchd "
-                        + "起不来这个 job，消息一送过去就是 4097。这个系统构建上这条链走不通，"
-                        + "不是签名或沙盒查询的问题；探测失败就不会再往下写，也不会自动改走别的通道。"
+                if report.detail.contains("no pid") {
+                    // launchd answered the name but no process appeared. The
+                    // usual cause is throttling from repeated spawns, not a
+                    // closed channel — say so, because "this build cannot do it"
+                    // was wrong the last time it was printed here.
+                    hint = "服务进程这次没有起来（pid 0）：名字在、查询也被允许，但 launchd 没拉起它。"
+                        + "通常是短时间内反复探测被系统节流——等几十秒再选中这个方式会重探一次，"
+                        + "大多数情况下就恢复了；如果一直如此，才可能是这个构建上这条路被关掉。"
                 } else if report.detail.contains("registered") {
-                    hint = "服务名在、系统也允许查询（可达性 registered），但连接一建立就被断开——"
-                        + "这条链在这个系统构建上走不通，不是签名或沙盒查询的问题。"
+                    hint = "服务名在、系统也允许查询（可达性 registered），但连接被断开。"
+                        + "先等一会儿重试；持续如此再考虑这个构建是否已经关掉这条路。"
                 } else {
                     hint = "这条通道依赖 VoiceShortcuts 的越权解析；探测失败就不会再往下写，"
                         + "也不会自动改走别的通道。"
                 }
-                return "Hotd0g直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
+                return "0day直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
             case .refused(let stage, let message):
-                return "Hotd0g直刷授权失败（\(stage)）：\(message)"
+                return "0day直刷授权失败（\(stage)）：\(message)"
             }
         }
     }
@@ -211,11 +205,11 @@ enum ZeroDayEscape {
     /// for the judgement card, the engine's check and the row's disabled state.
     static var unavailableReason: String {
         if !isSupportedOnThisDevice {
-            return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
+            return "0day直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
                 + "这台设备报告的是 iOS \(processVersion)。"
         }
         if let report = lastReport, !report.ok {
-            return "Hotd0g直刷的探测没通过（\(report.stage)）：\(report.detail)"
+            return "0day直刷的探测没通过（\(report.stage)）：\(report.detail)"
         }
         return ""
     }
@@ -247,6 +241,15 @@ enum ZeroDayEscape {
         }
     }
 
+    /// How long a successful probe is trusted for a *forced* probe (picking the
+    /// row, starting a run). The connection is warm and the answer cannot have
+    /// changed; reconnecting here only adds spawn pressure on the daemon.
+    private static let recentSuccessWindow: TimeInterval = 10
+    /// How long a failed probe is left alone before a forced probe retries it.
+    /// launchd throttles a job that is spawned repeatedly, so retrying a refusal
+    /// immediately makes the refusal last longer.
+    private static let recentFailureWindow: TimeInterval = 30
+
     // MARK: - Probe
 
     /// Connect, then do one real grant on the containers root.
@@ -259,9 +262,24 @@ enum ZeroDayEscape {
         probeLock.lock()
         defer { probeLock.unlock() }
         lock.lock()
-        if !force, let cached = cachedReport {
-            lock.unlock()
-            return cached
+        if let cached = cachedReport {
+            if !force {
+                lock.unlock()
+                return cached
+            }
+            // A forced probe is "ask again", not "ask constantly". The service
+            // is started on demand and launchd throttles a job that keeps being
+            // spawned, so a fresh success is reused and a fresh failure is left
+            // alone until it can have changed.
+            let age = Date().timeIntervalSince(cached.date)
+            let window = cached.ok ? recentSuccessWindow : recentFailureWindow
+            if age < window {
+                lock.unlock()
+                let line = "0day 探测：沿用 \(Int(age)) 秒前的结论（\(cached.ok ? "可用" : "不可用")）"
+                log?(line)
+                AppLog.write(line)
+                return cached
+            }
         }
         lock.unlock()
 
@@ -313,14 +331,10 @@ enum ZeroDayEscape {
         if let path = raw["resolvedPath"] as? String, !path.isEmpty {
             extra["resolved"] = path
         }
-        let signing = ZeroDayEscape.signing()
-        extra["signing"] = signing.summary
-        if !signing.matchesBundle {
-            // Not a conclusion, but the first thing to fix before blaming the
-            // system: the app id this process carries is not the one its bundle
-            // id names.
-            detail += "；签名不匹配：\(signing.summary)（自签时把 bundle id 换成证书的 App ID 再签）"
-        }
+        // Recorded, not judged: the field run on 3.5.2(11) used a build whose
+        // bundle id differs from its certificate's app id and worked, so this is
+        // context for a future report, never a precondition.
+        extra["signing"] = ZeroDayEscape.signing().summary
         if !ok {
             // The one fact a 4097 withholds: did launchd refuse the lookup, or
             // was the socket handed over and the failure is above it? Recorded
@@ -347,10 +361,10 @@ enum ZeroDayEscape {
         cachedReport = report
         lock.unlock()
 
-        let line = "Hotd0g 探测：\(report.summary)"
+        let line = "0day 探测：\(report.summary)"
         log?(line)
         AppLog.write(line)
-        ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "probe",
+        ChannelJournal.shared.record(channel: "0day直刷", step: "probe",
                                      path: "/private/var/mobile/Containers",
                                      detail: detail,
                                      milliseconds: milliseconds,
@@ -439,7 +453,7 @@ enum ZeroDayEscape {
 
         guard (raw["ok"] as? NSNumber)?.boolValue ?? false, handle > 0 else {
             let message = (raw["error"] as? String) ?? "没有拿到扩展句柄"
-            ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant",
+            ChannelJournal.shared.record(channel: "0day直刷", step: "grant",
                                          path: path,
                                          detail: "\(stage)：\(message)",
                                          milliseconds: milliseconds,
@@ -465,7 +479,7 @@ enum ZeroDayEscape {
             throw Failure.refused(stage: stage, message: message)
         }
 
-        ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant",
+        ChannelJournal.shared.record(channel: "0day直刷", step: "grant",
                                      path: path,
                                      detail: "handle \(handle) · \(tokenClass) · \(route)",
                                      milliseconds: milliseconds,
@@ -487,7 +501,7 @@ enum ZeroDayEscape {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: probeDidFinishNotification, object: nil)
         }
-        AppLog.write("Hotd0g：consume path=\(path) route=\(route) → handle \(handle)")
+        AppLog.write("0day：consume path=\(path) route=\(route) → handle \(handle)")
         return handle
     }
 
@@ -509,7 +523,7 @@ enum ZeroDayEscape {
         lock.unlock()
         guard !already else { return }
         hd_set_logger { line in
-            AppLog.write("[Hotd0g] \(line)")
+            AppLog.write("[0day] \(line)")
         }
     }
 

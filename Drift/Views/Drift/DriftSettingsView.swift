@@ -354,7 +354,7 @@ struct DriftSettingsView: View {
         var title: String {
             switch self {
             case .local: return "本机直刷"
-            case .zeroDay: return "Hotd0g直刷"
+            case .zeroDay: return "0day直刷"
             case .kernel: return "内核直刷"
             case .direct: return "免注销直刷"
             case .airlift: return "注销直刷"
@@ -374,7 +374,7 @@ struct DriftSettingsView: View {
         case .auto:
             // Same order the judge walks: the kernel band first (it asks the
             // least), then the two on-device channels, which is what the block
-            // already named before Hotd0g直刷 existed.
+            // already named before 0day直刷 existed.
             if KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready {
                 return .kernel
             }
@@ -472,7 +472,7 @@ struct DriftSettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
     }
 
-    /// Hotd0g直刷's status block: the version gate, the runtime probe and the
+    /// 0day直刷's status block: the version gate, the runtime probe and the
     /// activation step. The probe is the whole point of the block — on this
     /// channel "可用" is a measured answer, not a version comparison.
     @ViewBuilder
@@ -505,7 +505,7 @@ struct DriftSettingsView: View {
         HStack {
             Label("签名要求", systemImage: "signature")
             Spacer()
-            Text("不需要 App Group；bundle id 必须是证书的 App ID")
+            Text("不需要 App Group；证书签名、自签均可")
                 .foregroundStyle(.secondary)
         }
         HStack(alignment: .top) {
@@ -515,13 +515,13 @@ struct DriftSettingsView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(signing.bundleID.isEmpty ? "未读到" : signing.bundleID)
                     .font(.caption.monospaced())
-                Text(signing.matchesBundle ? "与证书 App ID 匹配" : "与证书 App ID 不匹配")
+                Text(signing.matchesBundle ? "与证书 App ID 匹配" : "与证书 App ID 不同（不影响使用）")
                     .font(.caption2)
-                    .foregroundStyle(signing.matchesBundle ? Color.secondary : Color.orange)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
             }
         }
-        Text("Hotd0g直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，每次写入前先探测一次；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
+        Text("0day直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，每次写入前先探测一次；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
             .font(.caption).foregroundStyle(.secondary)
     }
 
