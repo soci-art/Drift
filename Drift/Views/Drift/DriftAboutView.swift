@@ -70,7 +70,7 @@ struct DriftAboutView: View {
         let local: Bool
         var localNoCert: Bool = false
         /// The Hotd0g直刷 column (Grace, 2026-12-12): the public
-        /// 0day covers iOS 17.0 – 27.3 RC, so every row ticks except
+        /// hotd0g covers iOS 17.0 – 27.3 RC, so every row ticks except
         /// the last, past the RC.
         var hotd0g: Bool = true
         var kernel: Bool = false
@@ -124,7 +124,7 @@ struct DriftAboutView: View {
         TableRow(version: "iOS 27.2.1 正式版", noRespring: false, respring: false, local: true, restore: true),
         TableRow(version: "iOS 27.3 beta 1", noRespring: false, respring: false, local: true, restore: true),
         TableRow(version: "iOS 27.3 beta 2 – RC", noRespring: false, respring: false, local: false, restore: true),
-        // Past the 27.3 RC the 0day is expected patched; only the
+        // Past the 27.3 RC the hotd0g is expected patched; only the
         // restore route remains (Grace, 2026-12-12).
         TableRow(version: "iOS 27.3 RC 以上", noRespring: false, respring: false, local: false, hotd0g: false, restore: true),
     ]

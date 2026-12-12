@@ -1397,7 +1397,7 @@ enum DriftJudge {
         ]
     }
 
-    /// What the 0day row says under its name, from the probe's actual state.
+    /// What the hotd0g row says under its name, from the probe's actual state.
     private static func zeroDayRowReason(_ p: Premises) -> String {
         guard let report = ZeroDayEscape.lastReport else {
             return "还没探测：选中 Hotd0g直刷 时会先探测一次，通过才刷"
