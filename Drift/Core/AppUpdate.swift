@@ -120,9 +120,17 @@ final class AppUpdateChecker: ObservableObject {
     // MARK: - Check
 
     private static func fetchLatest() async throws -> ReleaseInfo {
-        // The formal build checks the formal line only (Grace,
-        // 2026-12-12: the #339 pre-release opt-in is deleted, and
-        // with it every path that could look at the nightly line).
+        // Each line checks only its own line (Grace, 2026-12-13):
+        // formal → formal, nightly → nightly, alpha → alpha. The
+        // #339 cross-line opt-in is deleted on every line.
+        switch AppVersion.channel {
+        case .nightly:
+            return try await fetchLine(tag: "nightly", stampName: "drift-nightly")
+        case .alpha:
+            return try await fetchLine(tag: "alpha", stampName: "drift-alpha")
+        case .release:
+            break
+        }
         // Three tiers (#310): her accelerator, the public domestic
         // accelerator, then direct — the API first, and the release
         // page as the last route (its redirect target carries the
@@ -159,9 +167,11 @@ final class AppUpdateChecker: ObservableObject {
            let assetURL = URL(string: download) else {
             throw URLError(.cannotParseResponse)
         }
+        let stamp = Self.releaseStamp(in: notes)
+        let stampedBuild = stamp.flatMap { $0.version == version ? $0.build : nil }
         return ReleaseInfo(version: version,
-                           build: Self.buildNumber(fromAssetName: name, version: version),
-                           notes: notes, dateLine: dateLine, assetName: name,
+                           build: stampedBuild ?? Self.buildNumber(fromAssetName: name, version: version),
+                           notes: Self.strippingReleaseStamp(notes), dateLine: dateLine, assetName: name,
                            assetSize: asset["size"] as? Int ?? 0, directURL: assetURL)
     }
 
@@ -199,6 +209,71 @@ final class AppUpdateChecker: ObservableObject {
         guard name.hasPrefix(prefix), name.hasSuffix("-unsigned.ipa") else { return nil }
         let middle = name.dropFirst(prefix.count).dropLast("-unsigned.ipa".count)
         return Int(middle)
+    }
+
+    /// The nightly/alpha fixed pre-release, fetched by tag. The
+    /// version and build live in the body stamp
+    /// (`<!-- drift-nightly: 3.5.3 2 -->`), which only the API
+    /// returns, so there is no page fallback here.
+    private static func fetchLine(tag: String, stampName: String) async throws -> ReleaseInfo {
+        if let info = try? await fetchLineViaAPI(base: mirrorPrefix, tag: tag, stampName: stampName) { return info }
+        if let info = try? await fetchLineViaAPI(base: secondMirrorPrefix, tag: tag, stampName: stampName) { return info }
+        return try await fetchLineViaAPI(base: "", tag: tag, stampName: stampName)
+    }
+
+    private static func fetchLineViaAPI(base: String, tag: String, stampName: String) async throws -> ReleaseInfo {
+        let api = "https://api.github.com/repos/soci-art/Drift/releases/tags/\(tag)"
+        guard let url = URL(string: base + api) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let foundTag = object?["tag_name"] as? String, foundTag == tag else {
+            throw URLError(.cannotParseResponse)
+        }
+        let rawBody = object?["body"] as? String ?? ""
+        guard let stamp = lineStamp(in: rawBody, name: stampName) else {
+            throw URLError(.cannotParseResponse)
+        }
+        let assets = object?["assets"] as? [[String: Any]] ?? []
+        guard let asset = assets.first(where: {
+                  ($0["name"] as? String)?.hasPrefix("Drift-") == true
+                      && ($0["name"] as? String)?.hasSuffix("-unsigned.ipa") == true
+              }) ?? assets.first(where: { ($0["name"] as? String)?.hasSuffix(".ipa") == true }),
+              let name = asset["name"] as? String,
+              let download = asset["browser_download_url"] as? String,
+              let assetURL = URL(string: download) else {
+            throw URLError(.cannotParseResponse)
+        }
+        let dateLine = (asset["updated_at"] as? String)
+            .flatMap(AppAnnouncement.dateLine(fromISO:))
+        return ReleaseInfo(version: stamp.version,
+                           build: stamp.build,
+                           notes: strippingStamp(rawBody, name: stampName),
+                           dateLine: dateLine, assetName: name,
+                           assetSize: asset["size"] as? Int ?? 0, directURL: assetURL)
+    }
+
+    nonisolated static func lineStamp(in body: String, name: String) -> (version: String, build: Int)? {
+        guard let start = body.range(of: "<!-- \(name):"),
+              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
+        else { return nil }
+        let parts = body[start.upperBound..<end.lowerBound]
+            .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" })
+        guard parts.count == 2, let build = Int(parts[1]) else { return nil }
+        return (String(parts[0]), build)
+    }
+
+    nonisolated static func strippingStamp(_ body: String, name: String) -> String {
+        guard let start = body.range(of: "<!-- \(name):"),
+              let end = body.range(of: "-->", range: start.upperBound..<body.endIndex)
+        else { return body }
+        return (String(body[..<start.lowerBound]) + String(body[end.upperBound...]))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func fetchViaPage() async throws -> ReleaseInfo {
