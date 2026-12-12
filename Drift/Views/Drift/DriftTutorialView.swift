@@ -97,7 +97,7 @@ enum TutorialChannel: CaseIterable, Identifiable {
         case .noRespring: return "免注销直刷"
         case .respring: return "注销直刷"
         case .local: return "本机直刷"
-        case .zeroDay: return "0day直刷"
+        case .zeroDay: return "Hotd0g直刷"
         case .kernel: return "内核直刷"
         case .restore: return "恢复刷"
         }

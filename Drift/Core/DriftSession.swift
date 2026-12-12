@@ -1039,7 +1039,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
         case .noRespring: return "免注销直刷"
         case .respring: return "注销直刷"
         case .local: return "本机直刷"
-        case .zeroDay: return "0day直刷"
+        case .zeroDay: return "Hotd0g直刷"
         case .kernel: return "内核直刷"
         case .restore: return "恢复刷"
         }
@@ -1253,7 +1253,7 @@ enum DriftJudge {
         let localSealed = !localReady
             && WorseQueryEscape.isSupported(deviceVersion: appVersion,
                                             buildVersion: appBuild)
-        // 0day直刷 judges the same system but has its own gate: a wider version
+        // Hotd0g直刷 judges the same system but has its own gate: a wider version
         // range and a runtime probe instead of a signing requirement. The probe
         // is cached per process, so this stays cheap on every redraw; a first
         // verdict of "unknown" reads as available, and the run itself probes
@@ -1400,7 +1400,7 @@ enum DriftJudge {
     /// What the 0day row says under its name, from the probe's actual state.
     private static func zeroDayRowReason(_ p: Premises) -> String {
         guard let report = ZeroDayEscape.lastReport else {
-            return "还没探测：选中 0day直刷 时会先探测一次，通过才刷"
+            return "还没探测：选中 Hotd0g直刷 时会先探测一次，通过才刷"
         }
         if report.ok {
             return "可用：iOS \(p.appVersion)，运行时探测通过，不挑签名"
@@ -1424,7 +1424,7 @@ enum DriftJudge {
         case .worseQuery:
             return "自动选择：走本机直刷——在 App 内直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
         case .zeroDay:
-            return "自动选择：走 0day直刷——借 VoiceShortcuts 的沙盒越权在 App 内写进商店容器，不用配对、不用隧道、不挑签名；刷完按提示关闭 PosterBoard 生效"
+            return "自动选择：走 Hotd0g直刷——借 VoiceShortcuts 的沙盒越权在 App 内写进商店容器，不用配对、不用隧道、不挑签名；刷完按提示关闭 PosterBoard 生效"
         case .direct:
             return "自动选择：走免注销直刷——隧道事务写入后只重启 PosterBoard，不注销"
         case .airlift:
@@ -1439,7 +1439,7 @@ enum DriftJudge {
         case .worseQuery:
             return "已手动选择本机直刷：在 App 内直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
         case .zeroDay:
-            return "已手动选择 0day直刷：在 App 内借沙盒越权直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
+            return "已手动选择 Hotd0g直刷：在 App 内借沙盒越权直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
         case .direct:
             return "已手动选择免注销直刷：隧道事务写入后只重启 PosterBoard，不注销"
         case .airlift:
@@ -1566,11 +1566,11 @@ enum DriftJudge {
             if ZeroDayEscape.isSupportedOnThisDevice {
                 let note = p.zeroDayReady
                     ? manualReason(.zeroDay)
-                    : "已手动选择 0day直刷：上次探测没通过（\(ZeroDayEscape.unavailableReason)），刷入前会重新探测。"
+                    : "已手动选择 Hotd0g直刷：上次探测没通过（\(ZeroDayEscape.unavailableReason)），刷入前会重新探测。"
                 return judged(.zeroDay, note)
             }
-            return blocked("你手动选了0day直刷：\(ZeroDayEscape.unavailableReason)手动选定后不会自动改走别的通道。",
-                           notice: "0day直刷现在不可用。")
+            return blocked("你手动选了Hotd0g直刷：\(ZeroDayEscape.unavailableReason)手动选定后不会自动改走别的通道。",
+                           notice: "Hotd0g直刷现在不可用。")
         }
 
         if let channel = pick.channel {

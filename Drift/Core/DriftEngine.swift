@@ -311,7 +311,7 @@ final class DriftEngine {
             return
 
         case .zeroDay:
-            // 0day直刷: the same on-device writer as 本机直刷, handed a
+            // Hotd0g直刷: the same on-device writer as 本机直刷, handed a
             // different escape. No tunnel to open, no pairing record to
             // consult, no App Group to find — the only premise is the chain's
             // own runtime probe, which the channel runs (and fails loudly) on
@@ -577,7 +577,7 @@ final class DriftEngine {
         guard reason.isEmpty else { throw DriftError(reason) }
     }
 
-    /// Refuse a selection 0day直刷 cannot carry.
+    /// Refuse a selection Hotd0g直刷 cannot carry.
     ///
     /// The limits are 本机直刷's, because the writer is the same one: descriptor
     /// folders only, no reset, no container packs, no non-wallpaper templates.
@@ -587,16 +587,16 @@ final class DriftEngine {
                                       templates: [TemplateFile],
                                       hasOtherPayloads: Bool) throws {
         if hasOtherPayloads {
-            throw DriftError("0day直刷只能写入壁纸：所选内容里还有调整、跳过设置、"
+            throw DriftError("Hotd0g直刷只能写入壁纸：所选内容里还有调整、跳过设置、"
                 + "状态栏或其他模板文件，它们不会通过这条路径送达。请只保留壁纸，"
                 + "或改用其他刷入方式。")
         }
         if templates.contains(where: \.isContainer) {
-            throw DriftError("0day直刷只安装模板描述文件。所选模板还带有容器文件，"
+            throw DriftError("Hotd0g直刷只安装模板描述文件。所选模板还带有容器文件，"
                 + "这部分暂不可用。")
         }
         if posterBoard.fullReset || !posterBoard.resetModes.isEmpty {
-            throw DriftError("0day直刷无法重置 PosterBoard 库——它只会添加壁纸。")
+            throw DriftError("Hotd0g直刷无法重置 PosterBoard 库——它只会添加壁纸。")
         }
         if posterBoard.tendies.contains(where: \.isUnsafeContainer) {
             throw DriftError("暂不可用")

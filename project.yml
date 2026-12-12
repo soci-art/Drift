@@ -97,7 +97,7 @@ packages:
   WorseQuery:
     path: WorseQuery
   # hotd0g (lostfnm/hotd0g), the VoiceShortcuts sandbox escape behind
-  # 0day直刷. Same shape as WorseQuery and KernelDirect: a local,
+  # Hotd0g直刷. Same shape as WorseQuery and KernelDirect: a local,
   # self-contained Objective-C package, GPL-3.0 (compatible with this app's
   # AGPL-3.0), kept in its own directory so the licence boundary is visible.
   Hotd0g:

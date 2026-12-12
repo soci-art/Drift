@@ -117,7 +117,7 @@ enum PosterBoardManagement {
     /// The on-device escape this page should open the store with.
     ///
     /// 本机直刷 stays first while it is usable: it is the older route and the
-    /// one most receipts come from. 0day直刷 takes over when it is not — the
+    /// one most receipts come from. Hotd0g直刷 takes over when it is not — the
     /// bands where `worse_query` is out of range or sealed by the signing are
     /// exactly the bands the 0day channel covers. Both write the same store, so
     /// a receipt from either channel can be listed and deleted through either
@@ -129,7 +129,7 @@ enum PosterBoardManagement {
             buildVersion: WorseQueryEscape.processBuildVersion) {
             escapes.append(WorseQueryStoreEscape())
         }
-        // 0day直刷 is offered whenever the system is in range — a failed probe is
+        // Hotd0g直刷 is offered whenever the system is in range — a failed probe is
         // not a reason to hide it here: this page opens the store with the same
         // ladder the channel uses, and a probe that failed while the daemon was
         // starting says nothing about the next open.
@@ -337,7 +337,7 @@ enum PosterBoardManagement {
         case .local, .zeroDay:
             let escapes = onDeviceEscapes()
             guard !escapes.isEmpty else {
-                throw DriftError("两条本机通道现在都用不了：本机直刷不在支持范围或没有可用的 App Group，0day直刷也不在这个系统段内。")
+                throw DriftError("两条本机通道现在都用不了：本机直刷不在支持范围或没有可用的 App Group，Hotd0g直刷也不在这个系统段内。")
             }
             var deleted = false
             var lastError: Error?
@@ -716,7 +716,7 @@ enum PosterBoardManagement {
         if let tunnelFailure {
             return ([], "隧道", tunnelFailure)
         }
-        return ([], "", "需要配对文件、LocalDevVPN 和已连接的设备，或本机通道（本机直刷 / 0day直刷）可用，才能列出商店里的壁纸。")
+        return ([], "", "需要配对文件、LocalDevVPN 和已连接的设备，或本机通道（本机直刷 / Hotd0g直刷）可用，才能列出商店里的壁纸。")
     }
 
     /// The tunnel route's outcome for `loadManagedEntries`: the store

@@ -106,9 +106,9 @@ logic returning the chosen identifier instead of only checking it. The
 described in `WorseQuery/README.md`. Drift is AGPL-3.0, compatible with these
 GPL-3.0 sources.
 
-Sandbox escape behind 0day直刷 — derived from hotd0g
+Sandbox escape behind Hotd0g直刷 — derived from hotd0g
 ----------------------------------------------------
-The VoiceShortcuts sandbox escape behind the 0day直刷 channel is derived
+The VoiceShortcuts sandbox escape behind the Hotd0g直刷 channel is derived
 from the hotd0g proof of concept:
 
   Project:  hotd0g
@@ -129,7 +129,7 @@ probes and UI of the PoC. The policy around the escape (version gate,
 runtime probe, channel wording) is Drift's own and lives in
 `Drift/Core/ZeroDayEscape.swift`.
 
-Attribution in the app: the 0day直刷 method card and the settings block
+Attribution in the app: the Hotd0g直刷 method card and the settings block
 name the chain, and the method's summary line states that it depends on a
 published 0-day. Drift is AGPL-3.0, compatible with the GPL-3.0 source here.
 

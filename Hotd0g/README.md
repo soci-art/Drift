@@ -1,6 +1,6 @@
 # Hotd0g
 
-The VoiceShortcuts sandbox escape that backs Drift's **0day直刷** channel, cut
+The VoiceShortcuts sandbox escape that backs Drift's **Hotd0g直刷** channel, cut
 down from the public proof of concept:
 
 - Project: [hotd0g](https://github.com/lostfnm/hotd0g)

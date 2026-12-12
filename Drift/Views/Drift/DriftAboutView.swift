@@ -69,6 +69,10 @@ struct DriftAboutView: View {
         let respring: Bool
         let local: Bool
         var localNoCert: Bool = false
+        /// The Hotd0g直刷 column (Grace, 2026-12-12): the public
+        /// 0day covers iOS 17.0 – 27.3 RC, so every row ticks except
+        /// the last, past the RC.
+        var hotd0g: Bool = true
         var kernel: Bool = false
         /// The restore column (Grace, 2026-11-22): the route opened
         /// on the formal line as a regular feature, iOS 27 only.
@@ -119,37 +123,44 @@ struct DriftAboutView: View {
         TableRow(version: "iOS 27.2.0 正式版", noRespring: false, respring: false, local: true, restore: true),
         TableRow(version: "iOS 27.2.1 正式版", noRespring: false, respring: false, local: true, restore: true),
         TableRow(version: "iOS 27.3 beta 1", noRespring: false, respring: false, local: true, restore: true),
-        TableRow(version: "iOS 27.3 beta 2 起", noRespring: false, respring: false, local: false, restore: true),
+        TableRow(version: "iOS 27.3 beta 2 – RC", noRespring: false, respring: false, local: false, restore: true),
+        // Past the 27.3 RC the 0day is expected patched; only the
+        // restore route remains (Grace, 2026-12-12).
+        TableRow(version: "iOS 27.3 RC 以上", noRespring: false, respring: false, local: false, hotd0g: false, restore: true),
     ]
 
     /// Column widths are sized for the narrowest supported phones
     /// (375pt across): at the old 47pt the seven columns plus the
     /// version column overflowed the card there and the 恢复刷 column
     /// fell off the right edge — the page read as if restore had
-    /// never been added (Grace's field report, 2026-11-22). At 41pt
-    /// and 2pt spacing the whole table fits with room to spare for
-    /// the version names.
+    /// never been added (Grace's field report, 2026-11-22). The
+    /// Hotd0g直刷 column (2026-12-12) makes eight columns, so each
+    /// narrows to 36pt; long version names wrap instead.
     private var tableHeader: some View {
         HStack(spacing: 2) {
             Text("系统版本").frame(maxWidth: .infinity, alignment: .leading)
-            Text("免注销直刷").frame(width: 41).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Text("注销直刷").frame(width: 41).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Text("免注销直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Text("注销直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             // #333 (Grace, 2026-11-14): the local column must say up
             // front that it needs a certificate, not only in the
             // footnote under the table.
             VStack(spacing: 0) {
                 Text("本机直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.orange)
-            }.frame(width: 41)
+            }.frame(width: 36)
             VStack(spacing: 0) {
                 Text("本机直刷").minimumScaleFactor(0.85).lineLimit(1)
                 Text("无需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.green)
-            }.frame(width: 41)
-            Text("内核直刷").frame(width: 41).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }.frame(width: 36)
+            VStack(spacing: 0) {
+                Text("Hotd0g直刷").minimumScaleFactor(0.75).lineLimit(1)
+                Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
+            }.frame(width: 36)
+            Text("内核直刷").frame(width: 36).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
                 Text("恢复刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
-            }.frame(width: 41)
+            }.frame(width: 36)
         }
         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
     }
@@ -160,12 +171,13 @@ struct DriftAboutView: View {
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            mark(row.noRespring).frame(width: 41)
-            mark(row.respring).frame(width: 41)
-            mark(row.local).frame(width: 41)
-            mark(row.localNoCert).frame(width: 41)
-            mark(row.kernel).frame(width: 41)
-            mark(row.restore).frame(width: 41)
+            mark(row.noRespring).frame(width: 36)
+            mark(row.respring).frame(width: 36)
+            mark(row.local).frame(width: 36)
+            mark(row.localNoCert).frame(width: 36)
+            mark(row.hotd0g).frame(width: 36)
+            mark(row.kernel).frame(width: 36)
+            mark(row.restore).frame(width: 36)
         }
     }
 

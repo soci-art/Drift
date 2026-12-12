@@ -29,7 +29,7 @@ struct DriftHomeView: View {
     @State private var entryWindowOpen = false
     @State private var entryWindowGeneration = 0
     @State private var didFirstAppear = false
-    /// 0day直刷's probe runs when the row is picked, so the row can say
+    /// Hotd0g直刷's probe runs when the row is picked, so the row can say
     /// 探测中 while it does. The verdict itself lives in `ZeroDayEscape`.
     @State private var zeroDayProbing = false
     /// Bumped when a probe finishes anywhere (launch, selection, run) so this
@@ -130,15 +130,68 @@ struct DriftHomeView: View {
             }
     }
 
-    private var headerSubtitle: String {
-        if kernelReady {
-            return "内核直刷可用（本机 \(SystemVersionName.display(version: localVersion, build: localBuild))）：选择壁纸包后直接写入 PosterBoard 容器。"
+    /// The header card's lead verdict follows the selected method in
+    /// real time (Grace, 2026-12-12): pick a method below and the card
+    /// says that method's name and live verdict instead of a fixed
+    /// local/kernel one. Auto shows the channel the judge landed on.
+    /// Availability mirrors `methodRow` exactly, so the card and the
+    /// row can never disagree.
+    private var headerStatus: (pick: DriftMethodPick, pill: String,
+                               available: Bool, subtitle: String) {
+        let judged = judgement
+        let system = SystemVersionName.display(version: localVersion, build: localBuild)
+        let pick: DriftMethodPick
+        if manualPick == .auto {
+            if judged.isBlocked {
+                return (.auto, "没有可用的刷入方式", false,
+                        judged.blockedReason ?? judged.reason)
+            }
+            pick = judged.useKernel ? .kernel
+                : DriftMethodPick.allCases.first { $0.channel == judged.mode } ?? .auto
+        } else {
+            pick = manualPick
         }
-        if localReady {
-            return "本机直刷可用（本机 \(SystemVersionName.display(version: localVersion, build: localBuild))）：现在就能刷，不用配对，也不用开隧道。"
+        switch pick {
+        case .kernel:
+            let eval = KernelDirectPremise.evaluate(version: localVersion)
+            return eval.ready
+                ? (.kernel, "内核直刷可用", true,
+                   "内核直刷可用（本机 \(system)）：选择壁纸包后直接写入 PosterBoard 容器。")
+                : (.kernel, "内核直刷不支持", false, eval.reason)
+        case .restore:
+            return judged.restoreAvailable
+                ? (.restore, "恢复刷可用", true,
+                   "恢复刷可用：通过恢复方式刷入壁纸，需要配对、隧道和 LocalDevVPN。")
+                : (.restore, "恢复刷不可用", false, judged.restoreReason)
+        case .zeroDay:
+            if zeroDayProbing || ZeroDayEscape.isProbing {
+                return (.zeroDay, "Hotd0g直刷探测中", false,
+                        "正在探测 Hotd0g直刷通道…")
+            }
+            let option = judged.options.first { $0.mode == .zeroDay }
+            if option?.available ?? false {
+                return (.zeroDay, "Hotd0g直刷可用", true,
+                        "Hotd0g直刷可用（本机 \(system)）：现在就能刷，不用配对，也不用开隧道，不需要 App Group。")
+            }
+            return (.zeroDay, "Hotd0g直刷不可用", false, option?.reason ?? "")
+        case .local:
+            return localReady
+                ? (.local, "本机直刷可用", true,
+                   "本机直刷可用（本机 \(system)）：现在就能刷，不用配对，也不用开隧道。")
+                : (.local, "本机直刷不可用", false,
+                   InstallEnvironment.localReason(version: localVersion, build: localBuild))
+        case .noRespring, .respring:
+            let option = judged.options.first { $0.mode == pick.channel }
+            if option?.available ?? false {
+                return (pick, "\(pick.label)可用", true,
+                        pick == .noRespring
+                            ? "免注销直刷可用：隧道已连通，刷完即生效，无需注销。"
+                            : "注销直刷可用：隧道已连通，刷完注销后生效。")
+            }
+            return (pick, "\(pick.label)不可用", false, option?.reason ?? "")
+        case .auto:
+            return (.auto, "自动选择", false, judged.reason)
         }
-        if !identity.version.isEmpty { return identity.describe }
-        return "本机直刷不可用；要走两条隧道通道，请导入配对文件并打开 LocalDevVPN。"
     }
 
     /// #337 (Grace, 2026-11-16): every entry into the app opens a
@@ -296,25 +349,21 @@ struct DriftHomeView: View {
             // in-process route only needs the app's own version and a granted
             // App Group, so pairing and the tunnel must not sit in front of it.
             DriftFlowLayout {
-                // When the kernel method is supported it leads the
-                // card; otherwise the local channel's verdict leads.
-                if kernelReady {
-                    DriftPill(text: "内核直刷可用", tint: .green)
-                } else {
-                    DriftPill(text: localReady ? "本机直刷可用" : "本机直刷不可用",
-                              tint: localReady ? .green : .orange)
-                    // On iOS 17 / 18, also show the kernel method's
-                    // compatibility state when it is not ready.
-                    if isKernelGeneration {
-                        DriftPill(text: "内核直刷不可用", tint: .orange)
-                    }
+                // The lead pill follows the selected method (Grace,
+                // 2026-12-12); on iOS 17 / 18 the kernel verdict also
+                // rides along when another method leads.
+                let status = headerStatus
+                DriftPill(text: status.pill,
+                          tint: status.available ? .green : .orange)
+                if status.pick != .kernel, isKernelGeneration, !kernelReady {
+                    DriftPill(text: "内核直刷不可用", tint: .orange)
                 }
                 DriftPill(text: "本机 \(SystemVersionName.display(version: localVersion, build: localBuild))")
             }
-            Text(headerSubtitle)
+            Text(headerStatus.subtitle)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            if !localReady && !kernelReady {
+            if headerStatus.pick != .local, !localReady, !kernelReady {
                 Text(InstallEnvironment.localReason(version: localVersion,
                                                     build: localBuild))
                     .font(.caption).foregroundStyle(.secondary)
@@ -375,7 +424,7 @@ struct DriftHomeView: View {
         .driftCard()
     }
 
-    /// Probe 0day直刷 because it was just picked.
+    /// Probe Hotd0g直刷 because it was just picked.
     ///
     /// The probe blocks on XPC round trips, so it runs off the main thread; the
     /// row shows 探测中 until it returns and then the measured verdict, because
@@ -408,7 +457,7 @@ struct DriftHomeView: View {
         // visible like the sealed restore entry, but it cannot be picked;
         // tapping it only explains why.
         let sealed = pick != .auto && (option?.sealed ?? false)
-        // 0day直刷 is the one channel whose verdict is measured rather than
+        // Hotd0g直刷 is the one channel whose verdict is measured rather than
         // inferred: until the user picks it (or a run probes) there is nothing
         // to report, and saying 可用 would be a guess. It reads 选中后探测, then
         // 探测中 while the probe runs, then the measured answer.
@@ -474,7 +523,10 @@ struct DriftHomeView: View {
                         // 2026-11-23): it works, but it is the young
                         // route — the tag says so at a glance, in the
                         // same small-pill shape the other tags use.
-                        if pick == .restore {
+                        // Hotd0g直刷 carries the same tag (Grace,
+                        // 2026-12-12): a public 0day, gone with a
+                        // system update.
+                        if pick == .restore || pick == .zeroDay {
                             Text("实验")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6).padding(.vertical, 2)
@@ -664,7 +716,7 @@ struct DriftHomeView: View {
                 NativeNote("内核直刷写完会打开 PosterBoard，上滑关掉它就能生效，也可以用下面的「注销」。")
             } else if judgement.mode.isOnDevice {
                 NativeNote(judgement.mode == .zeroDay
-                    ? "0day直刷不用配对文件、不用开隧道，也不挑签名。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。"
+                    ? "Hotd0g直刷不用配对文件、不用开隧道，也不挑签名。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。"
                     : "本机直刷不用配对文件、不用开隧道。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。")
             } else if !session.paired {
                 NativeNote("隧道通道要先导入配对文件，本机直刷不用。iOS 26.0–26.6.1 不挑签名、不用组；其他版本需要带能用的组。")

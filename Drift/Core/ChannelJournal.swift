@@ -10,7 +10,7 @@ import Foundation
 /// This is that record, written beside it and never instead of it:
 ///
 /// ```json
-/// {"channel":"0day直刷","detail":"handle 42 · read-write · photos-traversal",
+/// {"channel":"Hotd0g直刷","detail":"handle 42 · read-write · photos-traversal",
 ///  "milliseconds":37.5,"path":"/private/var/mobile/Containers/…","step":"grant",
 ///  "time":"2026-12-12T15:20:11.412+08:00"}
 /// ```

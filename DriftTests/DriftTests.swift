@@ -78,7 +78,7 @@ final class DriftTests: XCTestCase {
         XCTAssertTrue(caml.contains("<value type=\"integer\" value=\"3\"/>"))
     }
 
-    // MARK: - 0day直刷的版本门
+    // MARK: - Hotd0g直刷的版本门
 
     /// The channel's gate is a version comparison, and getting it wrong is
     /// silent: a typo would either offer the channel on a build that cannot
@@ -107,7 +107,7 @@ final class DriftTests: XCTestCase {
 
     // MARK: - 回执通道改名后的旧值兼容
 
-    /// Builds 1–9 wrote "0day直刷" into the receipt journal on the phone. The
+    /// Builds 1–9 wrote "Hotd0g直刷" into the receipt journal on the phone. The
     /// rename must keep reading those rows: one unreadable row fails the whole
     /// journal decode and the management page loses every receipt.
     func testReceiptChannelDecodesLegacyName() throws {

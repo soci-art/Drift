@@ -33,7 +33,7 @@ let package = Package(
         // app's AGPL-3.0) and not part of the vendored golden-nugget stack.
         .package(path: "WorseQuery"),
         // hotd0g (lostfnm/hotd0g), the VoiceShortcuts sandbox escape that backs
-        // 0day直刷. Its own package for the same two reasons WorseQuery has one:
+        // Hotd0g直刷. Its own package for the same two reasons WorseQuery has one:
         // it is Objective-C, and it is GPL-3.0 (compatible with this app's
         // AGPL-3.0) rather than part of the vendored stack.
         .package(path: "Hotd0g"),

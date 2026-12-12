@@ -4,7 +4,7 @@ import Foundation
 /// into a live extension, and let it go again.
 ///
 /// Two writers implement it — `worse_query` (本机直刷) and the hotd0g chain
-/// (0day直刷) — and `PosterBoardLocal` takes one instead of calling a concrete
+/// (Hotd0g直刷) — and `PosterBoardLocal` takes one instead of calling a concrete
 /// escape. That is the whole reason this protocol exists: the container
 /// discovery, the transactional write, the identifier rewrite and the receipt
 /// are identical for both channels, and only "how do I get a handle" differs.
@@ -59,9 +59,9 @@ struct WorseQueryStoreEscape: StoreEscape {
     }
 }
 
-/// 0day直刷's escape: the hotd0g chain (see `ZeroDayEscape`).
+/// Hotd0g直刷's escape: the hotd0g chain (see `ZeroDayEscape`).
 struct ZeroDayStoreEscape: StoreEscape {
-    var channelName: String { "0day直刷" }
+    var channelName: String { "Hotd0g直刷" }
     var receiptChannel: PosterBoardReceiptChannel { .zeroDay }
     /// The chain hands out a whole-root extension, so the containers root can
     /// be listed directly — no inode sweep, no LaunchServices query.

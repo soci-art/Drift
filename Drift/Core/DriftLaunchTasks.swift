@@ -58,7 +58,7 @@ enum DriftLaunchTasks {
         // run needs to show in the app log.
         AppLog.write("Tunnel status: \(Tunnel.describe()) — external tunnel (LocalDevVPN) mode")
 
-        // 0day直刷's premise is measured, not inferred, so the first probe runs
+        // Hotd0g直刷's premise is measured, not inferred, so the first probe runs
         // here — on a utility queue, after the first frame, where the ladder's
         // retries cannot cost the launch. The method row then shows a real
         // 可用 (green) or the measured reason, instead of "选中后探测". Picking
@@ -66,7 +66,7 @@ enum DriftLaunchTasks {
         if ZeroDayEscape.isSupportedOnThisDevice {
             Task.detached(priority: .utility) {
                 let report = ZeroDayEscape.probe(force: false)
-                AppLog.write("0day直刷：启动探测 \(report.summary)")
+                AppLog.write("Hotd0g直刷：启动探测 \(report.summary)")
             }
         }
 

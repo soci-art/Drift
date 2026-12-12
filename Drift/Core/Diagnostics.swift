@@ -43,7 +43,7 @@ enum Diagnostics {
             buildVersion: WorseQueryEscape.processBuildVersion).rawValue
         let discoveredGroup = WorseQueryEscape.discoveredGroupIdentifier ?? "未发现可用组"
         lines.append("  本机直刷后端: \(localBackend)；发现的组: \(discoveredGroup)")
-        // 0day直刷 reports its range and its probe separately: the range is a
+        // Hotd0g直刷 reports its range and its probe separately: the range is a
         // string comparison, the probe is the only evidence the chain is still
         // there on this build.
         let zeroDayRange = ZeroDayEscape.isSupportedOnThisDevice
@@ -52,7 +52,7 @@ enum Diagnostics {
         let zeroDayProbe = ZeroDayEscape.lastReport.map { report in
             report.ok ? report.summary : "\(report.summary) — \(report.detail)"
         } ?? "本进程还没探测"
-        lines.append("  0day直刷: \(zeroDayRange)；探测: \(zeroDayProbe)")
+        lines.append("  Hotd0g直刷: \(zeroDayRange)；探测: \(zeroDayProbe)")
         // The signing facts, always: a re-signed build whose bundle id is not its
         // App ID is the first suspect when the system service refuses, and this
         // line is what tells the two apart without another round trip.

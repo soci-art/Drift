@@ -1,11 +1,11 @@
 import Foundation
 
-/// 0day直刷: write the store from inside the app through the hotd0g chain.
+/// Hotd0g直刷: write the store from inside the app through the hotd0g chain.
 ///
 /// ## Where it sits
 ///
 /// 本机直刷 needs `worse_query` (a signed App Group) and only covers the bands
-/// upstream verified. 0day直刷 needs neither: the chain gets a sandbox
+/// upstream verified. Hotd0g直刷 needs neither: the chain gets a sandbox
 /// extension for any path under `/private/var/mobile` by making
 /// `siriactionsd` resolve a forged bookmark, so the same write lands on iOS
 /// 15.0 through 27.3 without a pairing record, a tunnel, a kernel chain or a
@@ -32,7 +32,7 @@ enum PosterBoardZeroDay {
     /// The user-facing name. Fixed, like the other five methods' names.
     static let title = ZeroDayStoreEscape().channelName
 
-    /// Run one 0day直刷 apply.
+    /// Run one Hotd0g直刷 apply.
     ///
     /// The probe runs first and on purpose: a run that is about to write must
     /// not discover mid-way that the chain is gone, because the store is then
@@ -65,7 +65,7 @@ enum PosterBoardZeroDay {
         // lands on a live service. Only two failures stand the run down.
         var report = await probeOffMainThread(log: log)
         if !report.ok {
-            log("0day直刷：第一次探测没通过（\(report.stage)），300 ms 后重试")
+            log("Hotd0g直刷：第一次探测没通过（\(report.stage)），300 ms 后重试")
             try? await Task.sleep(nanoseconds: 300_000_000)
             report = await probeOffMainThread(log: log)
         }
@@ -75,7 +75,7 @@ enum PosterBoardZeroDay {
                                          milliseconds: Date().timeIntervalSince(started) * 1000)
             throw ZeroDayEscape.Failure.probeFailed(report)
         }
-        log("0day直刷：探测通过（令牌 \(report.tokenClass)，容器 \(report.entries) 项）")
+        log("Hotd0g直刷：探测通过（令牌 \(report.tokenClass)，容器 \(report.entries) 项）")
         progress(3)
 
         do {
