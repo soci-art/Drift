@@ -87,7 +87,7 @@ enum PosterBoardApplyMode: String, CaseIterable, Identifiable, Hashable {
         case .worseQuery:
             return "在本机直接写进 PosterBoard 的容器——不用配对文件、不用隧道。刷完提示你上滑结束 PosterBoard，系统重新拉起时生效；需要 iOS 26.0–26.7.2、27.0–27.2、27.2.1，或 iOS 27.3 beta 1（构建 24C5037i）。其中 iOS 26.0–26.6.1 不用证书、不用组，免费 ID 签也能用；其余系统要证书签名（带能用的 App Group）。"
         case .zeroDay:
-            return "在这台手机上借 VoiceShortcuts 的沙盒越权直接写进 PosterBoard 的容器——不用配对文件、不用隧道、不用内核链，也不挑签名。刷完同样上滑结束 PosterBoard 生效。支持 iOS 15.0–27.3；每次写入前会先做一次运行时探测，探测不过就不写。这条通道依赖一个已公开的 0day，系统更新后可能失效。"
+            return "在这台手机上借 VoiceShortcuts 的沙盒越权直接写进 PosterBoard 的容器——不用配对文件、不用隧道、不用内核链，也不需要 App Group。刷完同样上滑结束 PosterBoard 生效。支持 iOS 15.0–27.3；打开 App 会自动探测一次，选中与写入前还会再探，探测不过就不写。签名要求：bundle id 必须等于证书里的 App ID（否则连接会被系统直接拒绝）。这条通道依赖一个已公开的 0day，系统更新后可能失效。"
         }
     }
 

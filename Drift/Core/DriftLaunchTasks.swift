@@ -58,6 +58,18 @@ enum DriftLaunchTasks {
         // run needs to show in the app log.
         AppLog.write("Tunnel status: \(Tunnel.describe()) — external tunnel (LocalDevVPN) mode")
 
+        // 0day直刷's premise is measured, not inferred, so the first probe runs
+        // here — on a utility queue, after the first frame, where the ladder's
+        // retries cannot cost the launch. The method row then shows a real
+        // 可用 (green) or the measured reason, instead of "选中后探测". Picking
+        // the channel probes again; a run probes again before it writes.
+        if ZeroDayEscape.isSupportedOnThisDevice {
+            Task.detached(priority: .utility) {
+                let report = ZeroDayEscape.probe(force: false)
+                AppLog.write("0day直刷：启动探测 \(report.summary)")
+            }
+        }
+
         // Older builds pulled the device's photos and videos into the
         // container's media store partway through a flash; feedback
         // #27 removed the step, and anything still parked there is a

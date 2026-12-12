@@ -109,7 +109,7 @@ struct DriftTutorialChannelView: View {
                 "不用配对、不用隧道，也不用连 Wi-Fi",
                 "不需要 App Group；但 **bundle id 必须等于证书里的 App ID**（设置 → 刷入方式 里能看到「当前签名」是否匹配）",
                 "设备上要能用到 iCloud Drive：伪造书签需要一个真实 FileProvider 文件的书签做载体",
-                "选中这个方式时会先探测一次，写入前再探测一次；探测不过就不写",
+                "打开 App 会自动探测一次，选中这个方式、以及写入前还会再探；探测不过就不写",
             ]
         case .noRespring, .respring:
             return [

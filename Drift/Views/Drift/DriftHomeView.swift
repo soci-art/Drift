@@ -32,6 +32,9 @@ struct DriftHomeView: View {
     /// 0day直刷's probe runs when the row is picked, so the row can say
     /// 探测中 while it does. The verdict itself lives in `ZeroDayEscape`.
     @State private var zeroDayProbing = false
+    /// Bumped when a probe finishes anywhere (launch, selection, run) so this
+    /// view re-evaluates the judgement and the row shows the new verdict.
+    @State private var zeroDayProbeRevision = 0
     @Environment(\.scenePhase) private var scenePhase
 
     private var identity: DeviceIdentity { identityMonitor.current }
@@ -246,6 +249,13 @@ struct DriftHomeView: View {
                 presentSignatureNoticeIfNeeded()
             }
         }
+        // A probe can finish without this view asking for it — the launch probe,
+        // or the one a run does — so the row follows the notification instead of
+        // holding the verdict from the last time it was drawn.
+        .onReceive(NotificationCenter.default.publisher(
+            for: ZeroDayEscape.probeDidFinishNotification)) { _ in
+            zeroDayProbeRevision &+= 1
+        }
     }
 
     // MARK: - Cards
@@ -403,7 +413,8 @@ struct DriftHomeView: View {
         // to report, and saying 可用 would be a guess. It reads 选中后探测, then
         // 探测中 while the probe runs, then the measured answer.
         let zeroDayUntested = pick == .zeroDay && ZeroDayEscape.lastReport == nil
-        let zeroDayBusy = pick == .zeroDay && zeroDayProbing
+            && !ZeroDayEscape.isProbing
+        let zeroDayBusy = pick == .zeroDay && (zeroDayProbing || ZeroDayEscape.isProbing)
         let status: String
         if pick == .auto {
             status = judged.isBlocked ? "不可用"

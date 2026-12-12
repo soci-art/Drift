@@ -77,4 +77,31 @@ final class DriftTests: XCTestCase {
         XCTAssertTrue(caml.contains("<value type=\"integer\" value=\"2\"/>"))
         XCTAssertTrue(caml.contains("<value type=\"integer\" value=\"3\"/>"))
     }
+
+    // MARK: - 0day直刷的版本门
+
+    /// The channel's gate is a version comparison, and getting it wrong is
+    /// silent: a typo would either offer the channel on a build that cannot
+    /// run it or hide it on one that can. These are the boundaries the bridge
+    /// and the vendor's own range agree on.
+    func testZeroDayVersionGate() {
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "15.0"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "18.7.2"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "26.1"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.2"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.3"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "14.8"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "27.3.1"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "28.0"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "garbage"))
+    }
+
+    /// Both on-device channels share the same writer; everything else does not.
+    func testOnDeviceFlags() {
+        XCTAssertTrue(PosterBoardApplyMode.zeroDay.isOnDevice)
+        XCTAssertTrue(PosterBoardApplyMode.worseQuery.isOnDevice)
+        XCTAssertFalse(PosterBoardApplyMode.direct.isOnDevice)
+        XCTAssertFalse(PosterBoardApplyMode.airlift.isOnDevice)
+        XCTAssertFalse(PosterBoardApplyMode.backup.isOnDevice)
+    }
 }

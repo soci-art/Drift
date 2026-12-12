@@ -1053,7 +1053,7 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
         case .noRespring: return "隧道写入 · 刷完即生效，无需注销"
         case .respring: return "隧道写入 · 注销后生效"
         case .local: return "本机写入，免配对、免隧道"
-        case .zeroDay: return "本机逃逸写入，免配对、免隧道、不挑签名"
+        case .zeroDay: return "本机逃逸写入 · 免配对、免隧道、不需要 App Group"
         case .kernel: return "内核写入，免配对、免隧道、不要求签名"
         case .restore: return "通过恢复方式刷入壁纸"
         }

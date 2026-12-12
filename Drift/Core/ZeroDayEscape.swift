@@ -40,6 +40,10 @@ enum ZeroDayEscape {
     /// The bridge's own name for the chain, for log lines.
     static let chainName = "hotd0g"
 
+    /// Posted (on the main queue) whenever a probe finishes, so the views that
+    /// show its verdict can re-render without polling `lastReport`.
+    static let probeDidFinishNotification = Notification.Name("DriftZeroDayProbeDidFinish")
+
     /// The range the chain was published for: iOS 15.0 up to the 27.3 RC.
     static let floorVersion = "15.0"
     static let ceilingVersion = "27.3"
@@ -116,7 +120,13 @@ enum ZeroDayEscape {
                     + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
             case .probeFailed(let report):
                 let hint: String
-                if report.detail.contains("no pid") {
+                if report.detail.contains("签名不匹配") {
+                    // Nothing about the system or the daemon can be concluded
+                    // while the app id and the bundle id disagree.
+                    hint = "先解决签名：这个构建的 bundle id 与证书里的 App ID 对不上，"
+                        + "系统会在连接层直接拒绝。按证书的 App ID 重新签名后再试；"
+                        + "签名一致后仍然失败，才轮到系统把这条链补掉。"
+                } else if report.detail.contains("no pid") {
                     // The raw connection came back with no peer process at all:
                     // launchd answered the name but never started the job, and
                     // the first message dies with 4097. Nothing on this side can
@@ -226,17 +236,9 @@ enum ZeroDayEscape {
     /// Blocks on the XPC round trips, so call it off the main thread.
     static func probeOnSelection(log: @escaping (String) -> Void) async {
         lock.lock()
-        if probing {
-            lock.unlock()
-            return
-        }
-        probing = true
+        let already = probing
         lock.unlock()
-        defer {
-            lock.lock()
-            probing = false
-            lock.unlock()
-        }
+        guard !already else { return }
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 _ = probe(force: true) { line in log(line) }
@@ -264,6 +266,19 @@ enum ZeroDayEscape {
         lock.unlock()
 
         installLoggerIfNeeded()
+        lock.lock()
+        probing = true
+        lock.unlock()
+        defer {
+            lock.lock()
+            probing = false
+            lock.unlock()
+            // Every finished probe — launch, selection, run — tells the views,
+            // so a row drawn while it was running cannot keep the old verdict.
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: probeDidFinishNotification, object: nil)
+            }
+        }
         if force {
             // A forced probe means "ask again for real": a reused corpse would
             // answer with the previous failure and prove nothing.

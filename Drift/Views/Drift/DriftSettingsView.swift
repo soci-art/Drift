@@ -12,6 +12,8 @@ struct DriftSettingsView: View {
     @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
 
     @State private var importingPairing = false
+    /// Bumped when a 0day probe finishes, so the 运行时探测 row re-renders.
+    @State private var zeroDayProbeRevision = 0
     @State private var showGuide = false
     @State private var confirmResetPairing = false
     @State private var history: [ApplyHistory.Record] = ApplyHistory.load()
@@ -419,6 +421,12 @@ struct DriftSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        // A probe that finishes while this page is open (launch, selection or a
+        // run) should update the 运行时探测 row without a manual refresh.
+        .onReceive(NotificationCenter.default.publisher(
+            for: ZeroDayEscape.probeDidFinishNotification)) { _ in
+            zeroDayProbeRevision &+= 1
+        }
     }
 
     @ViewBuilder
@@ -490,7 +498,7 @@ struct DriftSettingsView: View {
                 Text(report.ok ? "通过" : "未通过（\(report.stage)）")
                     .foregroundStyle(report.ok ? Color.secondary : Color.orange)
             } else {
-                Text("还没探测（选中 0day直刷 时探测）")
+                Text("还没探测（打开 App 或选中时自动探测）")
                     .foregroundStyle(.secondary)
             }
         }
