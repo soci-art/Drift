@@ -310,7 +310,7 @@ enum PosterBoardLocal {
     /// nothing: a receipt is dropped only on proof it is orphaned.
     static func pruneOrphanedLocalReceipts(
         escape: any StoreEscape = WorseQueryStoreEscape(),
-        log: @escaping @Sendable (String) -> Void) async {
+        log: @escaping @Sendable (String) -> Void) async throws {
         // Both on-device channels share this store and one receipt journal, so
         // a pass with either escape can prove *any* on-device receipt orphaned.
         // Filtering by the escape that happens to be open would leave the other
@@ -318,24 +318,22 @@ enum PosterBoardLocal {
         let candidates = PosterBoardLocalReceipts.load()
             .filter { $0.resolvedChannel == .local || $0.resolvedChannel == .zeroDay }
         guard !candidates.isEmpty else { return }
-        do {
-            try await offMainActor {
-                let opened = try openContainer(escape: escape, log: log)
-                defer { escape.release(opened.handle) }
-                let container = opened.path
-                let manager = FileManager.default
-                for receipt in candidates {
-                    guard receipt.path.hasPrefix(container + "/"),
-                          receipt.path.contains(PosterBoard.storeDirectoryName)
-                    else { continue }
-                    if !manager.fileExists(atPath: receipt.path) {
-                        PosterBoardLocalReceipts.forget(id: receipt.id)
-                        log("回执 \(receipt.id)（\(receipt.pack)）：目录已不在商店里，孤儿回执已清理。")
-                    }
+        // Throws when the store cannot be opened, so the caller can hand the job
+        // to the other on-device channel instead of silently skipping the pass.
+        try await offMainActor {
+            let opened = try openContainer(escape: escape, log: log)
+            defer { escape.release(opened.handle) }
+            let container = opened.path
+            let manager = FileManager.default
+            for receipt in candidates {
+                guard receipt.path.hasPrefix(container + "/"),
+                      receipt.path.contains(PosterBoard.storeDirectoryName)
+                else { continue }
+                if !manager.fileExists(atPath: receipt.path) {
+                    PosterBoardLocalReceipts.forget(id: receipt.id)
+                    log("回执 \(receipt.id)（\(receipt.pack)）：目录已不在商店里，孤儿回执已清理。")
                 }
             }
-        } catch {
-            log("孤儿回执清理跳过：\(error.localizedDescription)")
         }
     }
 

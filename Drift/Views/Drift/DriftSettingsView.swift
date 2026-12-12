@@ -132,7 +132,7 @@ struct DriftSettingsView: View {
                 // directory is gone) can only be cleared here:
                 // prune on proof, then show the merged list anew.
                 Task {
-                    await PosterBoardLocal.pruneOrphanedLocalReceipts {
+                    await PosterBoardManagement.pruneOrphanedOnDeviceReceipts {
                         DriftEngine.shared.log($0)
                     }
                     receipts = PosterBoardLocalReceipts.load()

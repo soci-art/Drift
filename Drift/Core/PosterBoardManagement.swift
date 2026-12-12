@@ -122,16 +122,41 @@ enum PosterBoardManagement {
     /// exactly the bands the 0day channel covers. Both write the same store, so
     /// a receipt from either channel can be listed and deleted through either
     /// escape; the receipt's own channel only decides the label.
-    static func onDeviceEscape() -> (any StoreEscape)? {
+    static func onDeviceEscapes() -> [any StoreEscape] {
+        var escapes: [any StoreEscape] = []
         if WorseQueryEscape.isAvailable(
             deviceVersion: WorseQueryEscape.processVersion,
             buildVersion: WorseQueryEscape.processBuildVersion) {
-            return WorseQueryStoreEscape()
+            escapes.append(WorseQueryStoreEscape())
         }
-        if ZeroDayEscape.isAvailable {
-            return ZeroDayStoreEscape()
+        // 0day直刷 is offered whenever the system is in range — a failed probe is
+        // not a reason to hide it here: this page opens the store with the same
+        // ladder the channel uses, and a probe that failed while the daemon was
+        // starting says nothing about the next open.
+        if ZeroDayEscape.isSupportedOnThisDevice {
+            escapes.append(ZeroDayStoreEscape())
         }
-        return nil
+        return escapes
+    }
+
+    /// The first on-device escape, for callers that only need "is there one".
+    static func onDeviceEscape() -> (any StoreEscape)? { onDeviceEscapes().first }
+
+    /// Clear superseded on-device receipts, through whichever escape can open
+    /// the store. Both channels share the journal, so one successful pass is
+    /// enough; a failure just hands the job to the other channel.
+    static func pruneOrphanedOnDeviceReceipts(
+        log: @escaping @Sendable (String) -> Void) async {
+        let escapes = onDeviceEscapes()
+        guard !escapes.isEmpty else { return }
+        for escape in escapes {
+            do {
+                try await PosterBoardLocal.pruneOrphanedLocalReceipts(escape: escape, log: log)
+                return
+            } catch {
+                log("[管理页] \(escape.channelName) 清理孤儿回执失败：\(error.localizedDescription)")
+            }
+        }
     }
 
     /// Compare every receipt with the store in its own channel. Local receipts
@@ -164,15 +189,27 @@ enum PosterBoardManagement {
         }
 
         if !local.isEmpty {
-            guard let escape = onDeviceEscape() else {
+            let escapes = onDeviceEscapes()
+            guard !escapes.isEmpty else {
                 for receipt in local {
                     states[receipt.id] = .unknown("两条本机通道现在都不可用，这次没有核对。")
                 }
                 return states
             }
+            var present: Set<String>?
+            var lastError: Error?
+            for escape in escapes {
+                do {
+                    present = try await PosterBoardLocal.existingReceiptIDs(
+                        local, escape: escape, log: log)
+                    break
+                } catch {
+                    lastError = error
+                    log("[管理页] \(escape.channelName) 对账失败：\(error.localizedDescription)；换下一条本机通道。")
+                }
+            }
             do {
-                let present = try await PosterBoardLocal.existingReceiptIDs(
-                    local, escape: escape, log: log)
+                guard let present else { throw lastError ?? DriftError("本机商店打不开") }
                 for receipt in local {
                     states[receipt.id] = present.contains(receipt.id) ? .inStore : .absent
                 }
@@ -296,10 +333,25 @@ enum PosterBoardManagement {
                 channel: .kernel)
 
         case .local, .zeroDay:
-            guard let escape = onDeviceEscape() else {
-                throw DriftError("两条本机通道现在都用不了：本机直刷不在支持范围或没有可用的 App Group，0day直刷的探测也没通过。")
+            let escapes = onDeviceEscapes()
+            guard !escapes.isEmpty else {
+                throw DriftError("两条本机通道现在都用不了：本机直刷不在支持范围或没有可用的 App Group，0day直刷也不在这个系统段内。")
             }
-            try await PosterBoardLocal.delete(receipt: receipt, escape: escape, log: log)
+            var deleted = false
+            var lastError: Error?
+            for escape in escapes {
+                do {
+                    try await PosterBoardLocal.delete(receipt: receipt, escape: escape, log: log)
+                    deleted = true
+                    break
+                } catch {
+                    lastError = error
+                    log("管理页删除：\(escape.channelName) 失败（\(error.localizedDescription)），换下一条本机通道")
+                }
+            }
+            guard deleted else {
+                throw lastError ?? DriftError("两条本机通道都没能删除这个描述符。")
+            }
             record(receipt, success: true,
                    verification: "本机删除后：目录已不在商店",
                    logSlice: collected.text)
@@ -611,8 +663,10 @@ enum PosterBoardManagement {
             }
         }
 
-        let onDevice = onDeviceEscape()
-        if let escape = onDevice {
+        let escapes = onDeviceEscapes()
+        if !escapes.isEmpty {
+            var failure: String?
+            for escape in escapes {
             do {
                 let (container, items) = try await PosterBoardLocal.enumerateLocalStore(
                     escape: escape, log: log)
@@ -629,9 +683,12 @@ enum PosterBoardManagement {
                 return (entries, escape.channelName, nil)
             } catch {
                 let message = error.localizedDescription
-                return ([], "本机", message.hasPrefix("这次没找到壁纸商店")
-                    ? message : "本机商店打不开：\(message)")
+                failure = message.hasPrefix("这次没找到壁纸商店")
+                    ? message : "\(escape.channelName)商店打不开：\(message)"
+                log("[管理页] \(escape.channelName) 读取失败：\(message)；换下一条本机通道。")
             }
+            }
+            return ([], "本机", failure)
         }
 
         let kernelPremise = KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion)
@@ -657,7 +714,7 @@ enum PosterBoardManagement {
         if let tunnelFailure {
             return ([], "隧道", tunnelFailure)
         }
-        return ([], "", "需要配对文件、LocalDevVPN 和已连接的设备，或本机直刷可用，才能列出商店里的壁纸。")
+        return ([], "", "需要配对文件、LocalDevVPN 和已连接的设备，或本机通道（本机直刷 / 0day直刷）可用，才能列出商店里的壁纸。")
     }
 
     /// The tunnel route's outcome for `loadManagedEntries`: the store
@@ -755,7 +812,7 @@ enum PosterBoardManagement {
         let collected = DeletionLog(forward: log)
         let log = collected.sink
         let tunnelAvailable = tunnelReady && !identityVersion.isEmpty
-        let onDevice = onDeviceEscape()
+        let onDeviceList = onDeviceEscapes()
 
         if tunnelAvailable {
             let json = try await Airlift.posterStoreDelete(
@@ -799,10 +856,24 @@ enum PosterBoardManagement {
             return (confirmed, message, "隧道")
         }
 
-        if let escape = onDevice {
-            try await PosterBoardLocal.deleteManagedDescriptor(
-                provider: entry.provider, uuid: entry.uuid,
-                generation: entry.generation, escape: escape, log: log)
+        if !onDeviceList.isEmpty {
+            var deleted = false
+            var lastError: Error?
+            for escape in onDeviceList {
+                do {
+                    try await PosterBoardLocal.deleteManagedDescriptor(
+                        provider: entry.provider, uuid: entry.uuid,
+                        generation: entry.generation, escape: escape, log: log)
+                    deleted = true
+                    break
+                } catch {
+                    lastError = error
+                    log("管理页删除：\(escape.channelName) 失败（\(error.localizedDescription)），换下一条本机通道")
+                }
+            }
+            if !deleted, let lastError {
+                throw lastError
+            }
             // #161: no auto-open here any more. The management view prompts
             // first — keyed to how the wallpaper was flashed — and only acts
             // when the user taps.
