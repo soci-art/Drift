@@ -41,6 +41,7 @@
 #import <mach/mach.h>
 #import <stdarg.h>
 #include <string.h>
+#import <xpc/xpc.h>
 #import <unistd.h>
 
 #import "hotd0g.h"
@@ -311,6 +312,86 @@ static NSDictionary<NSString *, id> *Connect(NSUInteger options) {
               @"control": gControl, @"shortcutCount": count ?: @(-1) };
 }
 
+/// The XPC entry points, resolved at runtime.
+///
+/// `xpc_connection_create_mach_service` is declared `unavailable` on iOS in the
+/// SDK, but the symbol is in libxpc and this is the only way to ask a question
+/// NSXPC cannot answer: does launchd hand out a live connection to this name,
+/// or does the connection die before anything is sent? Resolving through dlsym
+/// keeps the SDK's availability note out of the way without pretending the call
+/// is public API.
+typedef xpc_connection_t (*HDXPCCreateFn)(const char *, dispatch_queue_t, unsigned long);
+typedef void (*HDXPCSetHandlerFn)(xpc_connection_t, void (^)(xpc_object_t));
+typedef void (*HDXPCResumeFn)(xpc_connection_t);
+typedef void (*HDXPCCancelFn)(xpc_connection_t);
+typedef void (*HDXPCSendFn)(xpc_connection_t, xpc_object_t, dispatch_queue_t,
+                            void (^)(xpc_object_t));
+typedef xpc_object_t (*HDXPCDictCreateFn)(const void *, const void **, size_t);
+typedef void (*HDXPCDictSetStringFn)(xpc_object_t, const char *, const char *);
+
+#define HD_SYMBOL(type, name) ({ \
+    static type pointer; \
+    static dispatch_once_t once; \
+    dispatch_once(&once, ^{ pointer = (type)dlsym(RTLD_DEFAULT, name); }); \
+    pointer; \
+})
+
+/// One raw connection's fate, in a word.
+///
+/// `quiet` — nothing came back inside the window: launchd accepted the
+/// connection and the peer simply had nothing to say about our empty message.
+/// `invalid` / `interrupted` — launchd or the service tore the connection down,
+/// which is what a job that cannot be spawned looks like. `reply-*` — the peer
+/// answered the raw message.
+static NSString *HDRawXPCState(NSString *name) {
+    HDXPCCreateFn create = HD_SYMBOL(HDXPCCreateFn, "xpc_connection_create_mach_service");
+    HDXPCSetHandlerFn setHandler = HD_SYMBOL(HDXPCSetHandlerFn, "xpc_connection_set_event_handler");
+    HDXPCResumeFn resume = HD_SYMBOL(HDXPCResumeFn, "xpc_connection_resume");
+    HDXPCCancelFn cancel = HD_SYMBOL(HDXPCCancelFn, "xpc_connection_cancel");
+    HDXPCSendFn send = HD_SYMBOL(HDXPCSendFn, "xpc_connection_send_message_with_reply");
+    HDXPCDictCreateFn dictionaryCreate = HD_SYMBOL(HDXPCDictCreateFn, "xpc_dictionary_create");
+    HDXPCDictSetStringFn dictionarySetString =
+        HD_SYMBOL(HDXPCDictSetStringFn, "xpc_dictionary_set_string");
+    if (!create || !setHandler || !resume) return @"symbol-missing";
+
+    xpc_connection_t connection = create(name.UTF8String, NULL, 0);
+    if (!connection) return @"create-failed";
+
+    __block NSString *state = @"quiet";
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    setHandler(connection, ^(xpc_object_t event) {
+        if (xpc_get_type(event) == XPC_TYPE_ERROR) {
+            state = (event == XPC_ERROR_CONNECTION_INVALID) ? @"invalid"
+                : (event == XPC_ERROR_CONNECTION_INTERRUPTED) ? @"interrupted" : @"error";
+        } else {
+            state = @"message";
+        }
+        dispatch_semaphore_signal(semaphore);
+    });
+    resume(connection);
+
+    // An empty message is what makes launchd actually run an on-demand job;
+    // the daemon will not recognise it, and that is fine — the state we are
+    // after is the connection's, not a reply's.
+    if (send && dictionaryCreate) {
+        xpc_object_t message = dictionaryCreate(NULL, NULL, 0);
+        if (message && dictionarySetString) dictionarySetString(message, "probe", "drift");
+        if (message) {
+            send(connection, message, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                 ^(xpc_object_t reply) {
+                     if (reply == XPC_ERROR_CONNECTION_INVALID) state = @"reply-invalid";
+                     else if (xpc_get_type(reply) == XPC_TYPE_ERROR) state = @"reply-error";
+                     else state = @"reply";
+                     dispatch_semaphore_signal(semaphore);
+                 });
+        }
+    }
+    dispatch_semaphore_wait(semaphore,
+                            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+    if (cancel) cancel(connection);
+    return state;
+}
+
 /// `bootstrap_look_up` and the `bootstrap_port` global, resolved at runtime.
 ///
 /// Both are public libSystem symbols, but the header (`servers/bootstrap.h`)
@@ -378,8 +459,14 @@ NSDictionary<NSString *, id> *hd_reachability(void) {
                 state = [NSString stringWithFormat:@"lookup-%d", code];
             }
         }
-        L(@"可达性 %@ → %@（%d）", name, state, code);
-        [rows addObject:@{ @"name": name, @"state": state, @"code": @(code) }];
+        // Only a name launchd actually registered is worth a connection: the
+        // other two are refused at lookup, and a raw connection would only
+        // repeat that.
+        NSString *raw = [state isEqualToString:@"registered"] ? HDRawXPCState(name) : @"";
+        L(@"可达性 %@ → %@（%d），裸连接 %@", name, state, code,
+          raw.length ? raw : @"跳过");
+        [rows addObject:@{ @"name": name, @"state": state, @"code": @(code),
+                           @"raw": raw }];
     }
     return @{ @"ok": @YES, @"services": rows };
 }

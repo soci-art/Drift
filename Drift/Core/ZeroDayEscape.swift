@@ -234,7 +234,11 @@ enum ZeroDayEscape {
             // with the failure so the next log package answers it.
             let rows = reachability()
             if !rows.isEmpty {
-                let text = rows.map { "\($0.name)=\($0.state)" }.joined(separator: " ")
+                let text = rows.map { row in
+                    row.raw.isEmpty
+                        ? "\(row.name)=\(row.state)"
+                        : "\(row.name)=\(row.state)（裸连接 \(row.raw)）"
+                }.joined(separator: " ")
                 extra["reachability"] = text
                 detail += "；可达性：\(text)"
             }
@@ -272,7 +276,7 @@ enum ZeroDayEscape {
         hd_disconnect()
     }
 
-    private static var cachedReachability: [(name: String, state: String)]?
+    private static var cachedReachability: [(name: String, state: String, raw: String)]?
 
     // MARK: - Failure memory
 
@@ -316,7 +320,7 @@ enum ZeroDayEscape {
     /// A 4097 cannot say *where* the failure is; this can. Read-only, no state
     /// change, and cached for the process: the lookup itself is one warp call
     /// per name, but the answer cannot change while the app runs.
-    static func reachability() -> [(name: String, state: String)] {
+    static func reachability() -> [(name: String, state: String, raw: String)] {
         lock.lock()
         if let cached = cachedReachability {
             lock.unlock()
@@ -326,10 +330,10 @@ enum ZeroDayEscape {
 
         let raw = hd_reachability()
         let rows = (raw["services"] as? [[String: Any]]) ?? []
-        let parsed: [(name: String, state: String)] = rows.compactMap { row in
+        let parsed: [(name: String, state: String, raw: String)] = rows.compactMap { row in
             guard let name = row["name"] as? String,
                   let state = row["state"] as? String else { return nil }
-            return (name, state)
+            return (name, state, (row["raw"] as? String) ?? "")
         }
         lock.lock()
         if !parsed.isEmpty { cachedReachability = parsed }
