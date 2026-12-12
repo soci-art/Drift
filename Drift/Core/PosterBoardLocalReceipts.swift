@@ -10,14 +10,43 @@ enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendabl
     /// so the management page can list and delete them like the
     /// other channels'. On-device like 本机直刷, NOT a tunnel.
     case kernel = "内核直刷"
-    /// 0day直刷 (2026-12-12): the hotd0g chain's writes. On-device like
-    /// 本机直刷 — same store, same paths, same delete route — and recorded
-    /// separately so the log and the management page can say which of the two
-    /// escapes produced a descriptor.
-    case zeroDay = "0day直刷"
+    /// Hotd0g直刷: the hotd0g chain's writes. On-device like 本机直刷 — same
+    /// store, same paths, same delete route — and recorded separately so the log
+    /// and the management page can say which of the two escapes produced a
+    /// descriptor.
+    ///
+    /// The raw value is what lands in the receipt journal on the user's phone, so
+    /// the rename from 0day直刷 (2026-12-12) has to keep reading what builds 1–9
+    /// wrote: one unreadable row would fail the whole journal decode and the
+    /// management page would lose every receipt, old and new.
+    case zeroDay = "Hotd0g直刷"
 
     var isTunnel: Bool { self == .direct || self == .airlift }
-}
+
+    /// The name this case carried before the rename.
+    ///
+    /// Built from two pieces on purpose: the rename is a find-and-replace of the
+    /// display name, and a single literal here would be caught by it — which
+    /// would silently delete the only path that reads builds 1–9's rows.
+    static let legacyZeroDayRawValue = "0day" + "直刷"
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        if let value = PosterBoardReceiptChannel(rawValue: raw) {
+            self = value
+        } else if raw == PosterBoardReceiptChannel.legacyZeroDayRawValue {
+            self = .zeroDay
+        } else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
+                debugDescription: "unknown receipt channel: \(raw)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 
 /// One descriptor Drift wrote, recorded so it can be listed and deleted later
 /// without guessing where it went.

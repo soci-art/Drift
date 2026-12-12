@@ -104,4 +104,36 @@ final class DriftTests: XCTestCase {
         XCTAssertFalse(PosterBoardApplyMode.airlift.isOnDevice)
         XCTAssertFalse(PosterBoardApplyMode.backup.isOnDevice)
     }
+
+    // MARK: - 回执通道改名后的旧值兼容
+
+    /// Builds 1–9 wrote "0day直刷" into the receipt journal on the phone. The
+    /// rename must keep reading those rows: one unreadable row fails the whole
+    /// journal decode and the management page loses every receipt.
+    func testReceiptChannelDecodesLegacyName() throws {
+        // The old name is assembled from two pieces so the display-name rename
+        // cannot rewrite the fixture that proves the old name still decodes.
+        let legacyChannel = "0day" + "直刷"
+        let legacy = """
+        {"id":"x","date":"2026-12-12","pack":"p","extensionID":"com.example.e",
+         "generation":61,"folderName":"F","numericID":1234,"parent":"/tmp/p",
+         "channel":"\(legacyChannel)"}
+        """
+        let receipt = try JSONDecoder().decode(
+            PosterBoardLocalReceipt.self, from: Data(legacy.utf8))
+        XCTAssertEqual(receipt.resolvedChannel, .zeroDay)
+        XCTAssertEqual(receipt.channelLabel, "Hotd0g直刷")
+
+        let current = try JSONDecoder().decode(
+            PosterBoardLocalReceipt.self,
+            from: Data(legacy.replacingOccurrences(
+                of: legacyChannel, with: "Hotd0g直刷").utf8))
+        XCTAssertEqual(current.resolvedChannel, .zeroDay)
+        XCTAssertEqual(current.channelLabel, "Hotd0g直刷")
+
+        let encoded = try JSONEncoder().encode(current)
+        let text = String(decoding: encoded, as: UTF8.self)
+        XCTAssertTrue(text.contains("Hotd0g直刷"))
+        XCTAssertFalse(text.contains(legacyChannel))
+    }
 }

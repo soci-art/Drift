@@ -472,6 +472,21 @@ enum ZeroDayEscape {
                                      extra: ["resolved": resolved,
                                              "entries": String((raw["entries"] as? NSNumber)?.intValue ?? -1),
                                              "createDirectory": String(willCreate)])
+        // A successful grant is the strongest evidence the chain works *right
+        // now*: it is the same daemon, the same ladder and the same folder the
+        // run is about to write into. Record it as the current verdict, or one
+        // failed attempt earlier in this run leaves the row reading 不可用 after a
+        // successful flash — the exact inversion the field report found.
+        let entryCount = (raw["entries"] as? NSNumber)?.intValue ?? -1
+        lock.lock()
+        cachedReport = Report(ok: true, stage: "grant",
+                              detail: "handle \(handle) · \(tokenClass) · \(route)",
+                              tokenClass: tokenClass, entries: entryCount,
+                              milliseconds: milliseconds, date: Date())
+        lock.unlock()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: probeDidFinishNotification, object: nil)
+        }
         AppLog.write("0day：consume path=\(path) route=\(route) → handle \(handle)")
         return handle
     }
