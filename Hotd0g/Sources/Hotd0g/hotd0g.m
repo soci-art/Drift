@@ -558,6 +558,12 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     NSString *bookmarkFailure = nil;
     NSData *bookmark = HDBookmarkFor(target, &bookmarkFailure);
 
+    // What the first attempt used. The ladder rotates `gStrategyIndex` and
+    // rewrites `gReplyArity` as it goes, so the *final* values describe the last
+    // recipe tried, not the one the log reader is asking about.
+    const NSInteger startStrategy = gStrategyIndex;
+    const NSInteger startArity = gReplyArity;
+
     NSString *resolvedPath = nil;
     NSData *scope = nil;
     NSString *resolveError = bookmarkFailure;
@@ -579,8 +585,8 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     NSMutableDictionary *out = [@{
         @"ok": @(passed),
         @"stage": passed ? @"done" : @"connect",
-        @"strategy": @(gStrategyIndex),
-        @"replyArity": @(gReplyArity),
+        @"strategy": @(startStrategy),
+        @"replyArity": @(startArity),
         @"tokenClass": tokenClass,
         @"tokenBytes": @(scope.length),
         @"handle": @(handle),
