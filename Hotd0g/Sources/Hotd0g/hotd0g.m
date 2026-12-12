@@ -381,6 +381,36 @@ typedef void (*HDXPCDictSetStringFn)(xpc_object_t, const char *, const char *);
     pointer; \
 })
 
+typedef kern_return_t (*HDLookupFn)(mach_port_t, const char *, mach_port_t *);
+
+/// `bootstrap_look_up` and the `bootstrap_port` global, resolved at runtime.
+///
+/// Both are public libSystem symbols, but the header (`servers/bootstrap.h`) and
+/// these two names have been drifting in and out of the SDK headers for years;
+/// dlsym answers the same question with no header dependency, and a missing
+/// symbol is reported instead of failing the build.
+static HDLookupFn HDLookup(void) {
+    static HDLookupFn function;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        function = (HDLookupFn)dlsym(RTLD_DEFAULT, "bootstrap_look_up");
+    });
+    return function;
+}
+
+static mach_port_t HDBootstrapPort(void) {
+    static mach_port_t port;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mach_port_t *symbol = (mach_port_t *)dlsym(RTLD_DEFAULT, "bootstrap_port");
+        port = symbol ? *symbol : MACH_PORT_NULL;
+    });
+    return port;
+}
+
+/// The last reachability reading, so asking twice costs nothing.
+static NSDictionary<NSString *, id> *gReachability = nil;
+
 /// One raw connection's fate: the peer pid, and what the connection did.
 ///
 /// Two phases, because a MachServices job may be started at connect time or only
