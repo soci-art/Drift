@@ -38,9 +38,9 @@
 #import <sys/stat.h>
 #import <sys/syscall.h>
 #import <sys/sysctl.h>
+#import <mach/mach.h>
 #import <stdarg.h>
 #include <string.h>
-#import <xpc/xpc.h>
 #import <unistd.h>
 
 #import "hotd0g.h"
@@ -300,15 +300,44 @@ static NSDictionary<NSString *, id> *Connect(void) {
               @"control": gControl, @"shortcutCount": count ?: @(-1) };
 }
 
+/// `bootstrap_look_up` and the `bootstrap_port` global, resolved at runtime.
+///
+/// Both are public libSystem symbols, but the header (`servers/bootstrap.h`)
+/// and these two names have been drifting in and out of the SDK headers for
+/// years; dlsym answers the same question with no header dependency, and a
+/// missing symbol is reported instead of failing the build.
+typedef kern_return_t (*HDLookupFn)(mach_port_t, const char *, mach_port_t *);
+
+static HDLookupFn HDLookup(void) {
+    static HDLookupFn function;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        function = (HDLookupFn)dlsym(RTLD_DEFAULT, "bootstrap_look_up");
+    });
+    return function;
+}
+
+static mach_port_t HDBootstrapPort(void) {
+    static mach_port_t port;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mach_port_t *symbol = (mach_port_t *)dlsym(RTLD_DEFAULT, "bootstrap_port");
+        port = symbol ? *symbol : MACH_PORT_NULL;
+    });
+    return port;
+}
+
 /// Can this process reach the mach service at all, per service name?
 ///
-/// This is the question a 4097 cannot answer. `xpc_connection_create_mach_service`
-/// reports launchd's own verdict through the connection's event handler: a
-/// connection that is invalidated immediately means the lookup was refused or the
-/// name does not exist, while one that stays alive means launchd handed the
-/// process a socket and the failure is above it (NSXPC encoding, or the daemon
-/// dropping the peer). Candidate spellings are probed because a rename is one of
-/// the ways a future build takes this route away.
+/// This is the question a 4097 cannot answer. Looking the name up in launchd
+/// reports its own verdict: `registered` means the name exists and this process
+/// is allowed to look it up, `unknown` means no such service, `not-privileged`
+/// means the sandbox refused the lookup. The numeric code rides along for the
+/// cases in between.
+///
+/// Deliberately not `xpc_connection_create_mach_service`: that symbol is marked
+/// unavailable on iOS in the SDK. The port lookup answers the same question
+/// without creating a connection or sending anything.
 NSDictionary<NSString *, id> *hd_reachability(void) {
     NSArray<NSString *> *names = @[
         @"com.apple.siri.VoiceShortcuts.xpc",
@@ -316,38 +345,30 @@ NSDictionary<NSString *, id> *hd_reachability(void) {
         @"com.apple.shortcuts.VoiceShortcuts.xpc",
     ];
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    HDLookupFn lookup = HDLookup();
+    mach_port_t bootstrap = HDBootstrapPort();
     for (NSString *name in names) {
-        __block NSString *state = @"pending";
-        xpc_connection_t connection = xpc_connection_create_mach_service(name.UTF8String, NULL, 0);
-        if (!connection) {
-            state = @"create-failed";
+        NSString *state = nil;
+        int code = -1;
+        if (!lookup) {
+            state = @"symbol-missing";
         } else {
-            xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
-                if (event == XPC_ERROR_CONNECTION_INVALID) state = @"invalid";
-                else if (event == XPC_ERROR_CONNECTION_INTERRUPTED) state = @"interrupted";
-                else if (xpc_get_type(event) == XPC_TYPE_ERROR) state = @"error";
-            });
-            xpc_connection_resume(connection);
-
-            xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-            xpc_dictionary_set_string(message, "probe", "drift");
-            dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-            xpc_connection_send_message_with_reply(
-                connection, message, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-                ^(xpc_object_t reply) {
-                    if (reply == XPC_ERROR_CONNECTION_INVALID) state = @"reply-invalid";
-                    else if (reply == XPC_ERROR_CONNECTION_INTERRUPTED) state = @"reply-interrupted";
-                    else if (reply == XPC_ERROR_TIMEDOUT) state = @"timeout";
-                    else if (xpc_get_type(reply) == XPC_TYPE_ERROR) state = @"reply-error";
-                    else state = @"reply";
-                    dispatch_semaphore_signal(semaphore);
-                });
-            dispatch_semaphore_wait(semaphore,
-                                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)));
-            xpc_connection_cancel(connection);
+            mach_port_t port = MACH_PORT_NULL;
+            kern_return_t result = lookup(bootstrap, (const char *)name.UTF8String, &port);
+            code = (int)result;
+            if (result == KERN_SUCCESS) {
+                state = @"registered";
+                mach_port_deallocate(mach_task_self(), port);
+            } else if (code == 1102) {
+                state = @"unknown";
+            } else if (code == 1100) {
+                state = @"not-privileged";
+            } else {
+                state = [NSString stringWithFormat:@"lookup-%d", code];
+            }
         }
-        L(@"可达性 %@ → %@", name, state);
-        [rows addObject:@{ @"name": name, @"state": state }];
+        L(@"可达性 %@ → %@（%d）", name, state, code);
+        [rows addObject:@{ @"name": name, @"state": state, @"code": @(code) }];
     }
     return @{ @"ok": @YES, @"services": rows };
 }

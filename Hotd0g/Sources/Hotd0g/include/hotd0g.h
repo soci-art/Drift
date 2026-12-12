@@ -55,10 +55,11 @@ void hd_disconnect(void);
 
 /// Can this process reach the mach service at all, per service name?
 ///
-/// Reports launchd's own verdict through a raw XPC connection: `invalid` means
-/// the lookup was refused or the name does not exist, while `reply` / `timeout`
-/// / `pending` mean a socket was handed over and any failure is above XPC.
-/// Keys: `ok`, `services` (array of `name`, `state`).
+/// Reports launchd's own verdict through `bootstrap_look_up`: `registered` means
+/// the name exists and this process may look it up, `unknown` means no such
+/// service, `not-privileged` means the sandbox refused the lookup. The numeric
+/// code rides along.
+/// Keys: `ok`, `services` (array of `name`, `state`, `code`).
 NSDictionary<NSString *, id> *hd_reachability(void);
 
 /// Consume a sandbox extension for `path` (read-write) and return its handle.
