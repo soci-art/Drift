@@ -1,7 +1,7 @@
 import Foundation
 import Hotd0g
 
-/// 0day直刷's escape: the hotd0g chain, driven from inside this app.
+/// Hotd0g直刷's escape: the hotd0g chain, driven from inside this app.
 ///
 /// ## What it is
 ///
@@ -115,7 +115,7 @@ enum ZeroDayEscape {
         var errorDescription: String? {
             switch self {
             case .unsupportedSystem(let version):
-                return "0day直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
+                return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
                     + (version.isEmpty ? "未知系统" : "iOS \(version)") + "。"
                     + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
             case .probeFailed(let report):
@@ -135,9 +135,9 @@ enum ZeroDayEscape {
                     hint = "这条通道依赖 VoiceShortcuts 的越权解析；探测失败就不会再往下写，"
                         + "也不会自动改走别的通道。"
                 }
-                return "0day直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
+                return "Hotd0g直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
             case .refused(let stage, let message):
-                return "0day直刷授权失败（\(stage)）：\(message)"
+                return "Hotd0g直刷授权失败（\(stage)）：\(message)"
             }
         }
     }
@@ -205,11 +205,11 @@ enum ZeroDayEscape {
     /// for the judgement card, the engine's check and the row's disabled state.
     static var unavailableReason: String {
         if !isSupportedOnThisDevice {
-            return "0day直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
+            return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
                 + "这台设备报告的是 iOS \(processVersion)。"
         }
         if let report = lastReport, !report.ok {
-            return "0day直刷的探测没通过（\(report.stage)）：\(report.detail)"
+            return "Hotd0g直刷的探测没通过（\(report.stage)）：\(report.detail)"
         }
         return ""
     }
@@ -404,7 +404,7 @@ enum ZeroDayEscape {
         let line = "0day 探测：\(report.summary)"
         log?(line)
         AppLog.write(line)
-        ChannelJournal.shared.record(channel: "0day直刷", step: "probe",
+        ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "probe",
                                      path: "/private/var/mobile/Containers",
                                      detail: detail,
                                      milliseconds: milliseconds,
@@ -493,7 +493,7 @@ enum ZeroDayEscape {
 
         guard (raw["ok"] as? NSNumber)?.boolValue ?? false, handle > 0 else {
             let message = (raw["error"] as? String) ?? "没有拿到扩展句柄"
-            ChannelJournal.shared.record(channel: "0day直刷", step: "grant",
+            ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant",
                                          path: path,
                                          detail: "\(stage)：\(message)",
                                          milliseconds: milliseconds,
@@ -519,7 +519,7 @@ enum ZeroDayEscape {
             throw Failure.refused(stage: stage, message: message)
         }
 
-        ChannelJournal.shared.record(channel: "0day直刷", step: "grant",
+        ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant",
                                      path: path,
                                      detail: "handle \(handle) · \(tokenClass) · \(route)",
                                      milliseconds: milliseconds,

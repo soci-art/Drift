@@ -7,7 +7,7 @@ import Foundation
 /// its own write path and its own way of making the wallpaper visible, and a
 /// failure in one never borrows another.
 ///
-///  - `.zeroDay` — 0day直刷. Writes through the hotd0g sandbox escape inside
+///  - `.zeroDay` — Hotd0g直刷. Writes through the hotd0g sandbox escape inside
 ///    this app: no pairing record, no tunnel, no kernel chain and no usable App
 ///    Group. It covers iOS 15.0 – 27.3, which is wider than `worse_query`'s
 ///    range, and it is the only on-device route on the bands where the signing
@@ -52,7 +52,7 @@ enum PosterBoardApplyMode: String, CaseIterable, Identifiable, Hashable {
         case .direct: return "免注销直刷"
         case .airlift: return "注销直刷"
         case .worseQuery: return "本机直刷"
-        case .zeroDay: return "0day直刷"
+        case .zeroDay: return "Hotd0g直刷"
         }
     }
 

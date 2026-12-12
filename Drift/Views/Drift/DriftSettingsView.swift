@@ -355,7 +355,7 @@ struct DriftSettingsView: View {
         var title: String {
             switch self {
             case .local: return "本机直刷"
-            case .zeroDay: return "0day直刷"
+            case .zeroDay: return "Hotd0g直刷"
             case .kernel: return "内核直刷"
             case .direct: return "免注销直刷"
             case .airlift: return "注销直刷"
@@ -375,7 +375,7 @@ struct DriftSettingsView: View {
         case .auto:
             // Same order the judge walks: the kernel band first (it asks the
             // least), then the two on-device channels, which is what the block
-            // already named before 0day直刷 existed.
+            // already named before Hotd0g直刷 existed.
             if KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready {
                 return .kernel
             }
@@ -473,7 +473,7 @@ struct DriftSettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
     }
 
-    /// 0day直刷's status block: the version gate, the runtime probe and the
+    /// Hotd0g直刷's status block: the version gate, the runtime probe and the
     /// activation step. The probe is the whole point of the block — on this
     /// channel "可用" is a measured answer, not a version comparison.
     @ViewBuilder
