@@ -166,6 +166,10 @@ NSDictionary<NSString *, id> *hd_stat(NSString *path) {
 static id gConn = nil;
 static id<HDVoiceShortcuts> gProxy = nil;
 static NSString *gControl = @"";
+/// The `NSXPCConnectionOptions` the live connection was built with. A reuse
+/// request for a different option set has to rebuild: the option is part of the
+/// connection's identity, not a per-call flag.
+static NSUInteger gConnOptions = 0;
 
 static NSLock *ConnectLock(void) {
     static NSLock *lock;
@@ -217,9 +221,14 @@ void hd_disconnect(void) {
 /// Connect once per process. A second call hands back the live proxy: the
 /// globals below are what the first proxy was built on, and releasing them
 /// under an in-flight call traps.
-static NSDictionary<NSString *, id> *Connect(void) {
+static NSDictionary<NSString *, id> *Connect(NSUInteger options) {
     if (gConnectionBroken) {
         L(@"上一次连接已被系统断开，重建");
+        hd_disconnect();
+    }
+    if (gProxy && gConn && gConnOptions != options) {
+        L(@"连接选项从 %lu 变成 %lu，重建", (unsigned long)gConnOptions,
+          (unsigned long)options);
         hd_disconnect();
     }
     [ConnectLock() lock];
@@ -242,7 +251,8 @@ static NSDictionary<NSString *, id> *Connect(void) {
     }
     IMP initIMP = [connClass instanceMethodForSelector:initSelector];
     id (*initFn)(id, SEL, NSString *, NSUInteger) = (id (*)(id, SEL, NSString *, NSUInteger))initIMP;
-    gConn = initFn([connClass alloc], initSelector, @"com.apple.siri.VoiceShortcuts.xpc", 0);
+    gConn = initFn([connClass alloc], initSelector, @"com.apple.siri.VoiceShortcuts.xpc", options);
+    gConnOptions = options;
     if (!gConn) {
         [ConnectLock() unlock];
         return @{ @"ok": @NO, @"error": @"无法创建到 VoiceShortcuts.xpc 的连接" };
@@ -268,7 +278,8 @@ static NSDictionary<NSString *, id> *Connect(void) {
         L(@"VoiceShortcuts 连接已失效");
     }];
     [gConn resume];
-    L(@"xpc: 已 resume %@", @"com.apple.siri.VoiceShortcuts.xpc");
+    L(@"xpc: 已 resume %@（options=%lu）", @"com.apple.siri.VoiceShortcuts.xpc",
+      (unsigned long)options);
 
     gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *error) {
         L(@"VoiceShortcuts 代理错误：%@ %ld %@", error.domain, (long)error.code,
@@ -285,12 +296,12 @@ static NSDictionary<NSString *, id> *Connect(void) {
         dispatch_semaphore_signal(semaphore);
     }];
     BOOL timedOut = dispatch_semaphore_wait(
-        semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC))) != 0;
+        semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC))) != 0;
     [ConnectLock() unlock];
     if (timedOut) {
-        L(@"CONTROL getVoiceShortcuts → 3.5 秒内没有回应");
+        L(@"CONTROL getVoiceShortcuts → 2 秒内没有回应");
         return @{ @"ok": @NO, @"protocolReal": @(realProtocol != nil),
-                  @"control": @"no reply within 3.5s",
+                  @"control": @"no reply within 2s",
                   @"error": @"VoiceShortcuts 的控制调用没有回应" };
     }
     gControl = count ? [NSString stringWithFormat:@"%@ shortcuts", count]
@@ -378,25 +389,32 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     NSMutableArray<NSDictionary *> *attempts = [NSMutableArray array];
     NSDictionary<NSString *, id> *last = nil;
 
-    // Three attempts, short backoff. A cold `siriactionsd` is launched on demand
-    // and the very first connection can be interrupted before it is listening;
-    // a refused lookup fails all three. Which of the two it was is what the
-    // attempt log below answers.
-    for (int attempt = 1; attempt <= 3; attempt++) {
-        NSDictionary<NSString *, id> *connected = Connect();
+    // Two attempts: the default connection first, then the privileged option.
+    // A cold `siriactionsd` is launched on demand and the first connection can
+    // be interrupted before it is listening, while a service that refuses this
+    // client refuses both. Which one it was is what the attempt log answers —
+    // and the privileged option is the one variable worth flipping on a build
+    // where the plain connection is dropped at resume.
+    NSArray<NSNumber *> *optionSets = @[ @0, @1 ];
+    for (NSUInteger index = 0; index < optionSets.count; index++) {
+        int attempt = (int)index + 1;
+        NSUInteger options = optionSets[index].unsignedIntegerValue;
+        NSDictionary<NSString *, id> *connected = Connect(options);
         BOOL ok = [connected[@"ok"] boolValue];
         [attempts addObject:@{ @"attempt": @(attempt),
+                               @"options": @(options),
                                @"ok": @(ok),
                                @"control": connected[@"control"] ?: @"",
                                @"error": connected[@"error"] ?: @"",
                                @"protocolReal": connected[@"protocolReal"] ?: @NO }];
-        L(@"握手第 %d/%d 次：%@", attempt, 3, ok ? @"通过" : (connected[@"error"] ?: @"失败"));
+        L(@"握手第 %d/%d 次（options=%lu）：%@", attempt, (int)optionSets.count,
+          (unsigned long)options, ok ? @"通过" : (connected[@"error"] ?: @"失败"));
         if (!ok) {
             last = connected;
             // A failed handshake leaves a dead connection behind; drop it so the
             // next attempt builds a new one instead of reusing the corpse.
             hd_disconnect();
-            if (attempt < 3) usleep((useconds_t)(200000 * attempt));
+            if (attempt < (int)optionSets.count) usleep((useconds_t)(200000 * attempt));
             continue;
         }
 

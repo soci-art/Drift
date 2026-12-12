@@ -79,9 +79,12 @@ enum ZeroDayEscape {
                     + (version.isEmpty ? "未知系统" : "iOS \(version)") + "。"
                     + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
             case .probeFailed(let report):
-                return "0day直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。"
-                    + "这条通道依赖 VoiceShortcuts 的越权解析，系统补掉之后探测就会失败；"
-                    + "探测失败就不会再往下写，也不会自动改走别的通道。"
+                let hint = report.detail.contains("registered")
+                    ? "服务名在、系统也允许查询（可达性 registered），但连接一建立就被断开——"
+                        + "这条链在这个系统构建上走不通，不是签名或沙盒查询的问题。"
+                    : "这条通道依赖 VoiceShortcuts 的越权解析；探测失败就不会再往下写，"
+                        + "也不会自动改走别的通道。"
+                return "0day直刷的运行时探测没通过（\(report.stage)）：\(report.detail)。\(hint)"
             case .refused(let stage, let message):
                 return "0day直刷授权失败（\(stage)）：\(message)"
             }
@@ -132,6 +135,15 @@ enum ZeroDayEscape {
     static var isAvailable: Bool {
         guard isSupportedOnThisDevice else { return false }
         if let report = lastReport { return report.ok }
+        // Before this process has probed: a recent failure on the same build is
+        // the answer, and reading it here keeps the card from saying 可用 for the
+        // second between launch and the probe.
+        if let failure = storedFailure(),
+           failure.version == processVersion,
+           failure.build == processBuildVersion,
+           Date().timeIntervalSince(failure.date) < failureCooldown {
+            return false
+        }
         return true
     }
 
@@ -144,6 +156,12 @@ enum ZeroDayEscape {
         }
         if let report = lastReport, !report.ok {
             return "0day直刷的探测没通过（\(report.stage)）：\(report.detail)"
+        }
+        if let failure = storedFailure(),
+           failure.version == processVersion,
+           failure.build == processBuildVersion,
+           Date().timeIntervalSince(failure.date) < failureCooldown {
+            return "0day直刷上次探测没通过（\(failure.stage)）：\(failure.detail)"
         }
         return ""
     }
@@ -169,6 +187,23 @@ enum ZeroDayEscape {
             // A forced probe means "ask again for real": a reused corpse would
             // answer with the previous failure and prove nothing.
             disconnect()
+        } else if let failure = storedFailure(),
+                  failure.version == processVersion,
+                  failure.build == processBuildVersion,
+                  Date().timeIntervalSince(failure.date) < failureCooldown {
+            // Same build, recent failure: reuse the verdict instead of spending
+            // two XPC waits on an answer that cannot have changed. A manual
+            // apply forces a real probe, and a system update changes the key.
+            let report = Report(ok: false, stage: failure.stage, detail: failure.detail,
+                                tokenClass: "none", entries: -1, milliseconds: 0,
+                                date: failure.date)
+            lock.lock()
+            cachedReport = report
+            lock.unlock()
+            let line = "0day 探测：沿用上次失败结论（\(failure.stage)），不重复握手"
+            log?(line)
+            AppLog.write(line)
+            return report
         }
         let started = Date()
         let raw = hd_probe()
@@ -212,6 +247,9 @@ enum ZeroDayEscape {
         lock.lock()
         cachedReport = report
         lock.unlock()
+        // A pass clears the memory; a failure records it, so the next launch on
+        // this same build starts from the answer instead of paying for it again.
+        if ok { clearFailure() } else { remember(failure: report) }
 
         let line = "0day 探测：\(report.summary)"
         log?(line)
@@ -236,12 +274,48 @@ enum ZeroDayEscape {
 
     private static var cachedReachability: [(name: String, state: String)]?
 
+    // MARK: - Failure memory
+
+    /// The last failed probe, kept across launches.
+    ///
+    /// A dead chain fails the same way every time, and each attempt costs two
+    /// XPC waits — at launch that is pure delay for an answer that cannot change
+    /// until the system does. The record is keyed to the running version *and*
+    /// build, so an update (which is exactly when the answer could change)
+    /// re-arms the probe, and a manual apply always probes for real.
+    private struct StoredFailure: Codable {
+        var date: Date
+        var stage: String
+        var detail: String
+        var version: String
+        var build: String
+    }
+
+    private static let failureKey = "drift.zeroDay.probeFailure"
+    private static let failureCooldown: TimeInterval = 6 * 60 * 60
+
+    private static func storedFailure() -> StoredFailure? {
+        guard let data = UserDefaults.standard.data(forKey: failureKey) else { return nil }
+        return try? JSONDecoder().decode(StoredFailure.self, from: data)
+    }
+
+    private static func remember(failure report: Report) {
+        let record = StoredFailure(date: Date(), stage: report.stage, detail: report.detail,
+                                   version: processVersion, build: processBuildVersion)
+        if let data = try? JSONEncoder().encode(record) {
+            UserDefaults.standard.set(data, forKey: failureKey)
+        }
+    }
+
+    private static func clearFailure() {
+        UserDefaults.standard.removeObject(forKey: failureKey)
+    }
+
     /// Whether launchd lets this process reach the service at all, per name.
     ///
     /// A 4097 cannot say *where* the failure is; this can. Read-only, no state
-    /// change, and cached for the process: on a device where the chain is gone
-    /// it would otherwise cost three two-second waits at every launch, for an
-    /// answer that cannot change while the app runs.
+    /// change, and cached for the process: the lookup itself is one warp call
+    /// per name, but the answer cannot change while the app runs.
     static func reachability() -> [(name: String, state: String)] {
         lock.lock()
         if let cached = cachedReachability {
