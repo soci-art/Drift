@@ -96,6 +96,12 @@ packages:
   # the vendored golden-nugget stack under Vendor/.
   WorseQuery:
     path: WorseQuery
+  # hotd0g (lostfnm/hotd0g), the VoiceShortcuts sandbox escape behind
+  # Hotd0g直刷. Same shape as WorseQuery and KernelDirect: a local,
+  # self-contained Objective-C package, GPL-3.0 (compatible with this app's
+  # AGPL-3.0), kept in its own directory so the licence boundary is visible.
+  Hotd0g:
+    path: Hotd0g
   # The iOS 17/18 kernel chain for 内核直刷 (#319), taken from
   # QuinnTang74/3106. Same shape as WorseQuery: a local, self-contained
   # Objective-C package (GPL-3.0, compatible with this app's AGPL-3.0).
@@ -143,13 +149,20 @@ settings:
     # is the next formal release; its first build is 48. (Shipped
     # briefly as 3.0.16, renamed to 3.1.0 the same day at Grace's
     # word — a major update earns a major number.)
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "14"
+    # Which release line a build belongs to. The workflow overrides
+    # this to "nightly" for preview/probe builds (build-ipa.sh passes
+    # the environment through); every other build — including a plain
+    # local one — is the release line. The value lands in the bundle
+    # as the DriftChannel Info.plist key, and the update check reads
+    # it to stay on its own line (Grace, 2026-11-16).
+    DRIFT_CHANNEL: release
     # 3.0.0 is the four-method refactor: three independent channels (本机直刷 /
     # 免注销直刷 / 注销直刷) with their own write and effect flows, the
     # transactional local installer with receipts, and the sealed
     # restore route. The CI release step reads MARKETING_VERSION, so the tag,
     # the release notes and the built IPA stay in step.
-    MARKETING_VERSION: 3.4.9
+    MARKETING_VERSION: "3.5.1"
     # The app icon is an Icon Composer document (`Assets.xcassets/AppIcon.icon`),
     # not loose PNGs: it layers one glass image over an `automatic-gradient`
     # fill, and actool expands that into the light/dark/tintable renditions the
@@ -261,6 +274,10 @@ targets:
       # there is no framework to embed or re-sign.
       - package: WorseQuery
         product: WorseQuery
+      # Same C-module rule again: `import Hotd0g` needs this line as well as
+      # the one in Package.swift. Static ObjC target, nothing to embed.
+      - package: Hotd0g
+        product: Hotd0g
       # Same C-module rule again: `import KernelDirect` needs this line as
       # well as the one in Package.swift.
       - package: KernelDirect
@@ -319,13 +336,10 @@ targets:
         PRODUCT_NAME: DriftShareExtension
         CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
 
-  # Minimal unit-test bundle (added 2026-12-03 with the Ponytail-review
-  # fixes, same on all three lines). The app's vendored frameworks ship
-  # device slices only, so the tests cannot run on a simulator; the
-  # GitHub workflow compiles them against the device SDK
-  # (build-for-testing) as a compile gate. Kept deliberately tiny:
-  # pure-logic checks for the raw-write fallback planner, version
-  # comparison and the state-frame CAML numbers.
+  # Minimal unit tests for the pure logic whose mistakes cost the most
+  # (Ponytail audit, Grace 2026-12-03): the raw-write fallback's tree
+  # alignment, the version comparison behind the update gate, and the
+  # state-sync triangular z-order. Run by .github/workflows/test.yml.
   DriftTests:
     type: bundle.unit-test
     platform: iOS

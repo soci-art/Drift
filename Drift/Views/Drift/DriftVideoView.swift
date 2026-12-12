@@ -194,7 +194,7 @@ struct DriftVideoView: View {
 
     private func effectPillText(for mode: PosterBoardApplyMode) -> String {
         switch mode {
-        case .worseQuery: return "关闭 PosterBoard 后生效"
+        case .worseQuery, .zeroDay: return "关闭 PosterBoard 后生效"
         case .direct: return "刷完即生效"
         case .airlift: return "注销后生效"
         case .backup: return "重启后生效"

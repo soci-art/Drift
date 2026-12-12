@@ -28,6 +28,18 @@ enum AppPaths {
     /// can be shared as a FILE instead of hand-selecting text in the log list.
     static let diagnostics = URL.documents.appendingPathComponent("diagnostics.txt")
 
+    /// `<Documents>/channel-journal.jsonl` — one JSON line per step of a
+    /// channel run (see `ChannelJournal`). Machine-readable on purpose: the
+    /// prose log stays the thing a person reads, this is the thing a reader
+    /// greps by step, path, errno and duration.
+    static let channelJournal = URL.documents.appendingPathComponent("channel-journal.jsonl")
+
+    /// `<Documents>/store-diagnostics.json` — the last PosterBoard store
+    /// snapshot captured by a run: generations, descriptors, the store
+    /// database's own version and row counts, and the preferences file's keys.
+    /// Written by `StoreDiagnostics`, carried in the log package.
+    static let storeDiagnostics = URL.documents.appendingPathComponent("store-diagnostics.json")
+
     /// `<Documents>/pairingfile.plist` — the imported pairing file.
     /// minimuxer reads it from Documents too, so this is the canonical location.
     ///

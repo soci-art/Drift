@@ -484,9 +484,7 @@ struct PosterBoardManagerView: View {
                 if nilDeletedViaKernel {
                     activationKind = .endPosterBoard
                 } else {
-                    activationKind = WorseQueryEscape.isAvailable(
-                        deviceVersion: WorseQueryEscape.processVersion,
-                        buildVersion: WorseQueryEscape.processBuildVersion)
+                    activationKind = PosterBoardManagement.onDeviceEscape() != nil
                         ? .endPosterBoard : .respring
                 }
             } else if channels.contains(.airlift) {

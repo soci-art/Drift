@@ -162,7 +162,7 @@ enum WorseQueryEscape {
             case -3:
                 return "containermanagerd 查询创建失败。"
             case -4:
-                return "无法在 App Group 里创建临时符号链接。"
+                return "App Group 的 Library/Caches 换入或还原失败：临时符号链接建不起来，或者查询期间被别的进程换走了。没有被删掉的东西都在同目录的 .worsquery-caches-*.backup 里。"
             case -5:
                 return "containermanagerd 拒绝了查询（目标路径不存在或不可查询）。"
             case -6:

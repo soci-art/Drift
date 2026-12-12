@@ -8,10 +8,13 @@ import UserNotifications
 /// needs — the base app's tweak/developer/update settings do not exist here.
 struct DriftSettingsView: View {
     @EnvironmentObject private var session: DriftSession
+    @Environment(\.openURL) private var openURL
     @ObservedObject private var wirelessPair = WirelessPairing.shared
     @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
 
     @State private var importingPairing = false
+    /// Bumped when a 0day probe finishes, so the 运行时探测 row re-renders.
+    @State private var zeroDayProbeRevision = 0
     @State private var showGuide = false
     @State private var confirmResetPairing = false
     @State private var history: [ApplyHistory.Record] = ApplyHistory.load()
@@ -35,6 +38,10 @@ struct DriftSettingsView: View {
     @State private var exportPopupMessage: String?
     @State private var recordBusy = false
     @ObservedObject private var updateChecker = AppUpdateChecker.shared
+    /// #339 (Grace, 2026-11-16): the 预发行版更新 switch — while on,
+    /// the update check also looks at the nightly line. The checker
+    /// reads the same defaults key.
+    @AppStorage(AppUpdateChecker.nightlyOptInKey) private var checkNightlyUpdates = false
     /// The Home page's method pick, read from the same storage so the
     /// status block below follows it live (Grace, 2026-11-30).
     @AppStorage(DriftJudge.manualKey) private var manualPickRaw: String?
@@ -71,6 +78,7 @@ struct DriftSettingsView: View {
             List {
                 aboutEntrySection
                 announcementSection
+                nightlyUpdateSection
                 connectionSection
                 methodStatusSection
                 lowSpaceExperimentSection
@@ -127,7 +135,7 @@ struct DriftSettingsView: View {
                 // directory is gone) can only be cleared here:
                 // prune on proof, then show the merged list anew.
                 Task {
-                    await PosterBoardLocal.pruneOrphanedLocalReceipts {
+                    await PosterBoardManagement.pruneOrphanedOnDeviceReceipts {
                         DriftEngine.shared.log($0)
                     }
                     receipts = PosterBoardLocalReceipts.load()
@@ -264,6 +272,26 @@ struct DriftSettingsView: View {
         }
     }
 
+    // MARK: - Nightly updates opt-in (#339)
+
+    /// One row and a switch, nothing else (Grace's final shape,
+    /// 2026-11-16): the orange one-way warning stands under the
+    /// switch only while it is on. Turning it on checks right away,
+    /// so the update page and the Settings badge can speak without
+    /// waiting for the next launch.
+    private var nightlyUpdateSection: some View {
+        Section {
+            Toggle("预发行版更新", isOn: $checkNightlyUpdates)
+            if checkNightlyUpdates {
+                Text("装上预发行版之后，这个 App 就按预发行版走，只查预发行版的更新；想回正式版，要重新下载正式版装回来。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .onChange(of: checkNightlyUpdates) { _, isOn in
+            if isOn { Task { await updateChecker.refresh() } }
+        }
+    }
+
     // MARK: - Connection
 
     private var connectionSection: some View {
@@ -322,11 +350,12 @@ struct DriftSettingsView: View {
     /// identity read, so when neither in-process channel is ready the
     /// block stays on the local rows and says the rest is judged on Home.
     private enum MethodStatusChannel {
-        case local, kernel, direct, airlift, restore
+        case local, zeroDay, kernel, direct, airlift, restore
 
         var title: String {
             switch self {
             case .local: return "本机直刷"
+            case .zeroDay: return "0day直刷"
             case .kernel: return "内核直刷"
             case .direct: return "免注销直刷"
             case .airlift: return "注销直刷"
@@ -338,13 +367,23 @@ struct DriftSettingsView: View {
     private var statusChannel: MethodStatusChannel {
         switch methodPick {
         case .local: return .local
+        case .zeroDay: return .zeroDay
         case .kernel: return .kernel
         case .noRespring: return .direct
         case .respring: return .airlift
         case .restore: return .restore
         case .auto:
-            return KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
-                ? .kernel : .local
+            // Same order the judge walks: the kernel band first (it asks the
+            // least), then the two on-device channels, which is what the block
+            // already named before 0day直刷 existed.
+            if KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready {
+                return .kernel
+            }
+            if WorseQueryEscape.isAvailable(deviceVersion: WorseQueryEscape.processVersion,
+                                            buildVersion: WorseQueryEscape.processBuildVersion) {
+                return .local
+            }
+            return ZeroDayEscape.isAvailable ? .zeroDay : .local
         }
     }
 
@@ -355,6 +394,7 @@ struct DriftSettingsView: View {
             && !KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
             && !WorseQueryEscape.isAvailable(deviceVersion: WorseQueryEscape.processVersion,
                                              buildVersion: WorseQueryEscape.processBuildVersion)
+            && !ZeroDayEscape.isAvailable
     }
 
     /// The status block follows the Home page's method pick live (Grace,
@@ -371,6 +411,7 @@ struct DriftSettingsView: View {
             }
             switch statusChannel {
             case .local: localStatusRows
+            case .zeroDay: zeroDayStatusRows
             case .kernel: kernelStatusRows
             case .direct: tunnelStatusRows(direct: true)
             case .airlift: tunnelStatusRows(direct: false)
@@ -380,6 +421,12 @@ struct DriftSettingsView: View {
                 Text("自动选择在本机和内核都不满足时，还会依次看免注销直刷、注销直刷和恢复刷，具体走哪条以首页的判断为准。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        // A probe that finishes while this page is open (launch, selection or a
+        // run) should update the 运行时探测 row without a manual refresh.
+        .onReceive(NotificationCenter.default.publisher(
+            for: ZeroDayEscape.probeDidFinishNotification)) { _ in
+            zeroDayProbeRevision &+= 1
         }
     }
 
@@ -424,6 +471,72 @@ struct DriftSettingsView: View {
             }
             Text("iOS 26.0–26.6.1 使用 bad_query，不需要 App Group；其余支持版本使用 worse_query，需要当前进程实际带有可打开的组。组名通过 SecTask 从当前进程的签名权限中读取。")
                 .font(.caption).foregroundStyle(.secondary)
+    }
+
+    /// 0day直刷's status block: the version gate, the runtime probe and the
+    /// activation step. The probe is the whole point of the block — on this
+    /// channel "可用" is a measured answer, not a version comparison.
+    @ViewBuilder
+    private var zeroDayStatusRows: some View {
+        let inRange = ZeroDayEscape.isSupportedOnThisDevice
+        let report = ZeroDayEscape.lastReport
+        HStack {
+            Label("系统版本", systemImage: "iphone")
+            Spacer()
+            Text("\(SystemVersionName.display(version: ZeroDayEscape.processVersion, build: ZeroDayEscape.processBuildVersion))\(inRange ? "（在范围内）" : "（不在范围内）")")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("生效方式", systemImage: "hand.tap")
+            Spacer()
+            Text("刷完上滑关闭 PosterBoard")
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Label("运行时探测", systemImage: "waveform.path.ecg")
+            Spacer()
+            if let report {
+                Text(report.ok ? "通过" : "未通过（\(report.stage)）")
+                    .foregroundStyle(report.ok ? Color.secondary : Color.orange)
+            } else {
+                Text("还没探测（打开 App 或选中时自动探测）")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        HStack {
+            Label("签名要求", systemImage: "signature")
+            Spacer()
+            Text("不需要 App Group；证书签名、自签均可")
+                .foregroundStyle(.secondary)
+        }
+        HStack(alignment: .top) {
+            Label("当前签名", systemImage: "checkmark.seal")
+            Spacer()
+            let signing = ZeroDayEscape.signing()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(signing.bundleID.isEmpty ? "未读到" : signing.bundleID)
+                    .font(.caption.monospaced())
+                Text(signing.matchesBundle ? "与证书 App ID 匹配" : "与证书 App ID 不同（不影响使用）")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        if let report, !report.ok {
+            // The daemon is started on demand: warming it up from Shortcuts is
+            // the one user action that reliably changes the next probe, and it
+            // costs nothing compared with re-signing anything.
+            Button {
+                if let url = URL(string: "shortcuts://") { openURL(url) }
+            } label: {
+                Label("打开快捷指令预热", systemImage: "arrow.up.forward.app")
+            }
+            .buttonStyle(.borderless)
+            Text("服务是按需启动的：在快捷指令里跑一条，再回来点「可用性诊断」通常就通了；也可以等半分钟让它自己重试。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Text("Hotd0g直刷借 VoiceShortcuts 的沙盒越权直接写商店容器，支持 iOS 15.0–27.3，打开 App、选中该方式、以及每次写入前都会探测；探测不过就不会写。这条链是已公开的 0day，系统更新后可能失效。")
+            .font(.caption).foregroundStyle(.secondary)
     }
 
     @ViewBuilder
@@ -1100,6 +1213,12 @@ struct DriftSettingsView: View {
                     Spacer()
                     if updateChecker.updateAvailable, let latest = updateChecker.latest {
                         Text("有新版 \(latest.version)")
+                            .foregroundStyle(.red)
+                    } else if updateChecker.nightlyUpdateAvailable {
+                        // #339: the nightly offer shows here too, so
+                        // the switch's effect is visible without
+                        // opening the update page.
+                        Text("预发行版有新版")
                             .foregroundStyle(.red)
                     } else {
                         Text(updateChecker.currentVersion).foregroundStyle(.secondary)
