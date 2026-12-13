@@ -75,6 +75,15 @@ struct DriftHomeView: View {
         DriftJudge.judge(identity: identity, selection: packsSelection, pick: manualPick,
                          tunnelReady: tunnelReady)
     }
+    /// The auto row always reports where 自动选择 itself would land,
+    /// judged as auto even while another method is manually picked —
+    /// the manual judgement's mode is the manual pick, and showing it
+    /// on the auto row read as a green arrow to an unavailable
+    /// channel (Grace, 2026-12-13).
+    private var autoJudgement: DriftModeJudgement {
+        DriftJudge.judge(identity: identity, selection: packsSelection, pick: .auto,
+                         tunnelReady: tunnelReady)
+    }
     /// The method rows to draw: every pick, always — 内核直刷
     /// included. Its availability is determined by system and model
     /// compatibility.
@@ -476,7 +485,7 @@ struct DriftHomeView: View {
         let kernelEval = pick == .kernel
             ? KernelDirectPremise.evaluate(version: localVersion) : nil
         // The kernel row's 可用 is determined only by system and model.
-        let available = pick == .auto ? !judged.isBlocked
+        let available = pick == .auto ? !autoJudgement.isBlocked
             : (kernelEval?.ready ?? (option?.available ?? false))
         // Sealed (collection #142): the version is in range but this
         // install's signing grants no usable App Group — the row stays
@@ -492,8 +501,8 @@ struct DriftHomeView: View {
         let zeroDayBusy = pick == .zeroDay && (zeroDayProbing || ZeroDayEscape.isProbing)
         let status: String
         if pick == .auto {
-            status = judged.isBlocked ? "不可用"
-                : (judged.useKernel ? "→ 内核直刷" : "→ \(judged.mode.shortTitle)")
+            status = autoJudgement.isBlocked ? "不可用"
+                : (autoJudgement.useKernel ? "→ 内核直刷" : "→ \(autoJudgement.mode.shortTitle)")
         } else if sealed {
             status = "不可选"
         } else if pick == .kernel {
