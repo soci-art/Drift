@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Hotd0g
 
@@ -499,6 +500,18 @@ enum ZeroDayEscape {
         // stale verdict into a cascade of "probe failed" errors.
         installLoggerIfNeeded()
 
+        // A token from an earlier grant is tried first. It costs one syscall and
+        // it is the difference between "the service is down so nothing works"
+        // and "the service is down so new paths wait, old ones do not".
+        if let stored = SandboxTokenStore.restore(path: path) {
+            AppLog.write("Hotd0g：复用已存令牌 path=\(path) → handle \(stored)")
+            ChannelJournal.shared.record(channel: "Hotd0g直刷", step: "grant", path: path,
+                                         detail: "复用已存令牌 handle \(stored)",
+                                         milliseconds: 0,
+                                         extra: ["route": "stored-token"])
+            return stored
+        }
+
         let started = Date()
         let raw = hd_grant(path)
         let handle = (raw["handle"] as? NSNumber)?.int64Value ?? -1
@@ -563,7 +576,12 @@ enum ZeroDayEscape {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: probeDidFinishNotification, object: nil)
         }
-        AppLog.write("Hotd0g：consume path=\(path) route=\(route) → handle \(handle)")
+        // Store what the daemon just granted, while this process still holds it:
+        // a later launch can then reach the same path even if `siriactionsd` has
+        // stopped answering by then.
+        let stored = SandboxTokenStore.remember(path: path)
+        AppLog.write("Hotd0g：consume path=\(path) route=\(route) → handle \(handle)"
+                     + (stored ? " · 已存令牌" : " · 未能存令牌"))
         return handle
     }
 
@@ -600,5 +618,152 @@ enum ZeroDayEscape {
     static func path(forInode inode: UInt64, volume: String = "/private/var/mobile") -> String? {
         guard inode > 0 else { return nil }
         return hd_path_for_inode(volume, inode)
+    }
+}
+
+// MARK: - Extensions that outlive the daemon
+
+/// A sandbox extension kept as a **token string**, so a grant that already
+/// happened survives the daemon that granted it.
+///
+/// ## Why
+///
+/// The chain hands back an extension for one path and the app consumes it into
+/// a handle that dies with the process. Everything the app can reach is
+/// therefore only as available as `siriactionsd` is *right now*: when the
+/// service stops answering — it is started on demand, and on some builds it
+/// comes up and dies immediately — every container the app could already read
+/// becomes unreadable again, and the app has nothing to show but a failure.
+///
+/// A consumed extension can be re-issued as a token by the process that holds
+/// it (`sandbox_extension_issue_file`), and a token can be consumed again in a
+/// later launch. So: the moment a grant succeeds, this stores one. From then on
+/// the app tries the stored token first and only asks the daemon when there is
+/// nothing stored, or what is stored has been revoked.
+///
+/// ## What it is not
+///
+/// It cannot conjure a grant. `sandbox_extension_issue_file` only re-issues
+/// what the caller already holds, so a path this process has never been granted
+/// still needs the chain. Nothing here makes the escape itself more reliable —
+/// it stops the *already granted* half from being taken away by a service that
+/// fell over.
+enum SandboxTokenStore {
+    /// Token class for read-write access to a file path. The read-only variant
+    /// would be enough for reading, but the app's whole job is writing.
+    private static let tokenClass = "com.apple.app-sandbox.read-write"
+
+    /// How many paths to keep. A container scan touches every app's folder, and
+    /// a dictionary without a ceiling would grow with the device; the most
+    /// recently granted paths are the ones a relaunch asks for first.
+    private static let maximumEntries = 48
+
+    private static let defaultsKey = "Drift.sandboxTokens"
+
+    private typealias IssueFn = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>,
+                                                UInt32) -> UnsafeMutablePointer<CChar>?
+    private typealias ConsumeFn = @convention(c) (UnsafePointer<CChar>) -> Int64
+    private typealias ReleaseFn = @convention(c) (Int64) -> Int32
+
+    // Resolved on each use rather than in a stored property: `dlopen`/`dlsym`
+    // are cheap after the first call, and a stored property cannot call another
+    // static member while the type is still being initialised.
+    private static var issue: IssueFn? { symbol("sandbox_extension_issue_file") }
+    private static var consume: ConsumeFn? { symbol("sandbox_extension_consume") }
+    private static var release: ReleaseFn? { symbol("sandbox_extension_release") }
+
+    private static func symbol<T>(_ name: String) -> T? {
+        guard let handle = dlopen("/usr/lib/system/libsystem_sandbox.dylib", RTLD_NOW),
+              let pointer = dlsym(handle, name) else { return nil }
+        return unsafeBitCast(pointer, to: T.self)
+    }
+
+    /// True when the process can re-issue and consume tokens at all.
+    static var isSupported: Bool { issue != nil && consume != nil }
+
+    // MARK: Storage
+
+    /// Path → token, oldest first. Rebuilt as an ordered list because Swift's
+    /// dictionary has no order and the ceiling has to drop something.
+    private static func load() -> [(path: String, token: String)] {
+        guard let stored = UserDefaults.standard.array(forKey: defaultsKey) as? [[String: String]]
+        else { return [] }
+        return stored.compactMap { entry in
+            guard let path = entry["path"], let token = entry["token"] else { return nil }
+            return (path, token)
+        }
+    }
+
+    private static func save(_ entries: [(path: String, token: String)]) {
+        let trimmed = entries.count > maximumEntries
+            ? Array(entries.suffix(maximumEntries)) : entries
+        UserDefaults.standard.set(trimmed.map { ["path": $0.path, "token": $0.token] },
+                                  forKey: defaultsKey)
+    }
+
+    // MARK: Use
+
+    /// Re-issue whatever this process currently holds for `path` and store it.
+    ///
+    /// Must be called **after** a successful consume: the extension has to be
+    /// live in this process for the issue to mean anything. Returns whether a
+    /// token was stored; a `false` is not an error anywhere in the app.
+    @discardableResult
+    static func remember(path: String) -> Bool {
+        guard let issue, isSupported else { return false }
+        let issued: UnsafeMutablePointer<CChar>? = path.withCString { pathPointer in
+            tokenClass.withCString { classPointer in
+                issue(classPointer, pathPointer, 0)
+            }
+        }
+        guard let issued else { return false }
+        defer { free(issued) }
+        let token = String(cString: issued)
+        guard !token.isEmpty else { return false }
+
+        var entries = load().filter { $0.path != path }
+        entries.append((path, token))
+        save(entries)
+        return true
+    }
+
+    /// Consume a stored token for `path`. Returns a live handle, or nil when
+    /// nothing is stored or what is stored no longer works — in which case the
+    /// dead entry is dropped so the next check does not pay for it again.
+    static func restore(path: String) -> Int64? {
+        guard let consume else { return nil }
+        guard let entry = load().last(where: { $0.path == path }) else { return nil }
+        let handle = entry.token.withCString { consume($0) }
+        guard handle > 0 else {
+            forget(path: path)
+            return nil
+        }
+        return handle
+    }
+
+    /// Whether a stored token would still be accepted, without keeping the
+    /// handle it costs. Used by the availability row.
+    static func isUsable(path: String) -> Bool {
+        guard let consume else { return false }
+        guard let entry = load().last(where: { $0.path == path }) else { return false }
+        let handle = entry.token.withCString { consume($0) }
+        guard handle > 0 else {
+            forget(path: path)
+            return false
+        }
+        _ = release?(handle)
+        return true
+    }
+
+    static func forget(path: String) {
+        let entries = load().filter { $0.path != path }
+        save(entries)
+    }
+
+    /// How many paths currently carry a stored token.
+    static var count: Int { load().count }
+
+    static func forgetAll() {
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
     }
 }
