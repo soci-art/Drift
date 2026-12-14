@@ -71,6 +71,7 @@ struct DriftSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                aboutEntrySection
                 announcementSection
                 connectionSection
                 methodStatusSection
@@ -226,6 +227,21 @@ struct DriftSettingsView: View {
         exportPopupTitle = title
         exportPopupMessage = message
         showExportPopup = true
+    }
+
+    // MARK: - About entry
+
+    /// The About page's entry, pinned at the very top of Settings
+    /// (Grace, 2026-12-14: the welcome page carries the same content,
+    /// and this entry stays too).
+    private var aboutEntrySection: some View {
+        Section {
+            NavigationLink {
+                AboutAppView()
+            } label: {
+                Label("关于此 App", systemImage: "info.circle")
+            }
+        }
     }
 
     // MARK: - Announcement
