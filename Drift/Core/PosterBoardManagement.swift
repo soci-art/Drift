@@ -451,13 +451,29 @@ enum PosterBoardManagement {
     /// 2026-11-21). Judged by version AND build, the same discipline
     /// as the restore segment; an unreadable build does not block —
     /// the page then falls through to its normal channel attempts.
+    /// Build number where iOS 27.3 sealed the query routes (27.3 beta 2).
+    ///
+    /// This is only half of the rule: the management page's block also asks
+    /// `ZeroDayEscape`, because Hotd0g still reads and deletes on these systems.
+    /// So the block only stands where Hotd0g is out of range as well, and that
+    /// range — not this constant — is the single switch to turn when the chain
+    /// finally dies.
+    private static let sealedBuildThreshold = "24C5049d"
+
     static func restoreOnlySystem(version: String, build: String) -> Bool {
         let parts = version.split(separator: ".").map { Int($0) ?? 0 }
         guard let major = parts.first else { return false }
         if major != 27 { return major > 27 }
         let minor = parts.count > 1 ? parts[1] : 0
         if minor != 3 { return minor > 3 }
-        return !build.isEmpty && build >= "24C5049d"
+        guard !build.isEmpty else { return false }
+        // Compared as fixed-width strings: a trimmed or partial build number
+        // must not slide past the threshold just because it is shorter.
+        let threshold = sealedBuildThreshold
+        let normalized = build.count >= threshold.count
+            ? String(build.prefix(threshold.count))
+            : build + String(repeating: "0", count: threshold.count - build.count)
+        return normalized.lowercased() >= threshold.lowercased()
     }
 
     /// 内核通道下的只读取证：商店树 + 布局 + 库内计数（2026-11-30 个案）。
