@@ -568,6 +568,7 @@ enum PosterBoardManagement {
         // exporter declares that missing, as before.
         let collected = DeletionLog(forward: log)
         let log = collected.sink
+        let onDeviceList = onDeviceEscapes()
         if !onDeviceList.isEmpty {
             var deleted = false
             var lastError: Error?
