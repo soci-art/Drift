@@ -72,11 +72,11 @@ enum Airlift {
     static func unsupportedReason(deviceVersion: String, buildVersion: String = "") -> String {
         if deviceVersion.isEmpty { return "还没有读到设备系统版本，暂时判断不了这个通道能不能用。" }
         if AirliftAvailability.isHidden(deviceVersion: deviceVersion, buildVersion: buildVersion) {
-            return "注销直刷在 iOS 27.2 beta 3 起不可用；"
+            return "隧道管理在 iOS 27.2 beta 3 起不可用；"
                 + "iOS 27.2 只支持已验证的 beta 1 / beta 2 构建。"
         }
         return isSupported(deviceVersion: deviceVersion, buildVersion: buildVersion) ? ""
-            : "注销直刷需要 iOS \(minimumVersion) 或更高版本——这台设备读到的是 "
+            : "隧道管理需要 iOS \(minimumVersion) 或更高版本——这台设备读到的是 "
             + (deviceVersion.isEmpty ? "没有版本号" : "iOS \(deviceVersion)") + "。"
     }
 
@@ -170,49 +170,7 @@ enum Airlift {
         }
     }
 
-    /// Copy a whole local directory into `targetParentDir/destName`, keeping the
-    /// internal tree — one AirTraffic operation rather than a file walk.
-    static func injectFolder(pairingPath: String,
-                             folderPath: String,
-                             targetParentDir: String,
-                             destName: String) async throws {
-        try await requireSupported()
-        try await offMainActor {
-            var outError: UnsafeMutablePointer<CChar>?
-            let rc = al_exploit_inject_folder(pairingPath, folderPath, targetParentDir, destName,
-                                              logTrampoline, nil, &outError)
-            guard rc == 0 else {
-                throw DriftError(take(outError) ?? "AirLift 文件夹注入返回了 \(rc)。")
-            }
-        }
-    }
 
-    /// Copy one descriptor folder into `targetParentDir/destName` and write the
-    /// reload-preferences file to both targets in the *same* AirTraffic sync —
-    /// one tunnel, one Books snapshot/restore cycle. The transaction is faster
-    /// than a folder injection followed by a separate preferences write, and it
-    /// is the shape Walllive uses for a single-wallpaper install.
-    static func flashTransaction(pairingPath: String,
-                                 folderPath: String,
-                                 targetParentDir: String,
-                                 destName: String,
-                                 preferenceFile: String,
-                                 preferenceTargetA: String,
-                                 preferenceTargetB: String) async throws {
-        // No AirLift version gate here: the transaction is the older
-        // AirTraffic/Books pipeline, and the direct route judges its own
-        // range. The caller has already judged whether it is supported.
-        try await offMainActor {
-            var outError: UnsafeMutablePointer<CChar>?
-            let rc = al_exploit_flash_transaction(
-                pairingPath, folderPath, targetParentDir, destName,
-                preferenceFile, preferenceTargetA, preferenceTargetB,
-                logTrampoline, nil, &outError)
-            guard rc == 0 else {
-                throw DriftError(take(outError) ?? "AirLift 写入事务返回了 \(rc)。")
-            }
-        }
-    }
 
     /// Resolve an app's Data Application Container by bundle id.
     ///
@@ -238,27 +196,6 @@ enum Airlift {
         }
     }
 
-    /// Respring, so an injected descriptor is live without a reboot.
-    ///
-    /// NeoSpring — a full-screen `WKWebView` running upstream's compositor
-    /// payload, attached to our own key window, which restarts the userspace
-    /// under us. See `NeoSpring` for why that is here instead of a command over
-    /// the tunnel.
-    ///
-    /// No pairing record and no tunnel: by the time this is called the writes
-    /// are already in the container, and the restart is entirely on this side.
-    /// That is also why it works on any supported device rather than only
-    /// through AirLift's connection.
-    static func respring() async throws {
-        let attached = await MainActor.run { NeoSpring.trigger() }
-        guard attached else {
-            throw DriftError("没有可用来注销的窗口。请把应用留在"
-                + "foreground and run it again.")
-        }
-        // Give WebKit the moment it needs to load the payload. Returning
-        // earlier would let the run report a respring that had not started yet.
-        try? await Task.sleep(for: .milliseconds(800))
-    }
 
     /// Reboot the device, over Diagnostics Relay.
     ///
@@ -349,17 +286,6 @@ enum Airlift {
     static func extractPassthm(archivePath: String, destDir: String) async throws -> String {
         try await offMainActor {
             let rc = al_passthm_extract(archivePath, destDir)
-            guard rc == 0 else { throw DriftError("无法解包 \(archivePath)（代码 \(rc)）。") }
-        }
-        return destDir
-    }
-
-    /// Unpack a zip locally. Thin wrapper, kept so callers do not have to know
-    /// which extractor a given extension maps to.
-    @discardableResult
-    static func extractZip(archivePath: String, destDir: String) async throws -> String {
-        try await offMainActor {
-            let rc = al_zip_extract_all(archivePath, destDir)
             guard rc == 0 else { throw DriftError("无法解包 \(archivePath)（代码 \(rc)）。") }
         }
         return destDir

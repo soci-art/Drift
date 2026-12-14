@@ -42,8 +42,8 @@ struct PosterBoardManagerView: View {
     @State private var activationMessage = ""
 
     /// How a deletion is made to take effect, keyed to how the wallpaper was
-    /// flashed (Grace, #161): local → end PosterBoard; 免注销 → restart
-    /// PosterBoard; 注销 and anything unknown → respring.
+    /// flashed (Grace, #161): local → end PosterBoard; old tunnel
+    /// receipts → restart PosterBoard or respring, by their channel.
     private var identity: DeviceIdentity { identityMonitor.current }
 
     private var tunnelReady: Bool {

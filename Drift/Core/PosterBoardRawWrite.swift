@@ -2,8 +2,8 @@ import Foundation
 
 /// 「原样写」兜底（施工单 2026-12-02）。
 ///
-/// 四个写入点（本机 `PosterBoardLocal`、隧道 `PosterBoardAirlift`、
-/// 免注销 `PosterBoardDirect`、内核 `KernelDirectWriter`）解包后都先用
+/// 各个写入点（本机 `PosterBoardLocal`、内核 `KernelDirectWriter` 等）
+/// 解包后都先用
 /// `PosterBoardAirlift.findDescriptors` 找描述文件。五种找法全落空时，
 /// 旧行为是抛「没有找到壁纸描述文件」并终止；而原始工具（3105/3106）
 /// 从不做发现：解开来的整棵树原样放进商店，系统自己收录。这个类型补的

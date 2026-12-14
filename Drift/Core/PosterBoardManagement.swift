@@ -661,11 +661,9 @@ enum PosterBoardManagement {
         if let closure = DriftJudge.tunnelSegmentClosure(
             version: identityVersion, build: identityBuildVersion) {
             tunnelSkipReason = closure
-        } else if !PosterBoardDirect.isAvailable(
-                    deviceVersion: identityVersion, buildVersion: identityBuildVersion),
-                  !Airlift.isSupported(
+        } else if !Airlift.isSupported(
                     deviceVersion: identityVersion, buildVersion: identityBuildVersion) {
-            tunnelSkipReason = "设备系统不在隧道通道的可用范围内（iOS 18.0–27.1 正式版及 27.2 beta 1 / 2）。"
+            tunnelSkipReason = "设备系统不在隧道管理的可用范围内（iOS 18.0–27.1 正式版及 27.2 beta 1 / 2）。"
         }
         let tunnelAvailable = tunnelReady && !identityVersion.isEmpty && tunnelSkipReason == nil
         if tunnelReady && !identityVersion.isEmpty, let tunnelSkipReason {

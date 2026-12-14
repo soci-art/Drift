@@ -270,8 +270,8 @@ struct DriftSettingsView: View {
     // MARK: - Connection
 
     private var connectionSection: some View {
-        Section("隧道通道（免注销直刷 / 注销直刷）") {
-            Text("配对文件与隧道是走两条隧道通道要先备齐的；走本机直刷不需要它们。想走隧道通道时，再在这里配好。")
+        Section("配对与隧道（恢复刷 / 壁纸管理）") {
+            Text("配对文件与隧道是恢复刷和壁纸管理要先备齐的；走本机直刷不需要它们。想用恢复刷时，再在这里配好。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Label("配对文件", systemImage: "link")
@@ -325,15 +325,13 @@ struct DriftSettingsView: View {
     /// identity read, so when neither in-process channel is ready the
     /// block stays on the local rows and says the rest is judged on Home.
     private enum MethodStatusChannel {
-        case local, zeroDay, kernel, direct, airlift, restore
+        case local, zeroDay, kernel, restore
 
         var title: String {
             switch self {
             case .local: return "本机直刷"
             case .zeroDay: return "Hotd0g直刷"
             case .kernel: return "内核直刷"
-            case .direct: return "免注销直刷"
-            case .airlift: return "注销直刷"
             case .restore: return "恢复刷"
             }
         }
@@ -344,8 +342,6 @@ struct DriftSettingsView: View {
         case .local: return .local
         case .zeroDay: return .zeroDay
         case .kernel: return .kernel
-        case .noRespring: return .direct
-        case .respring: return .airlift
         case .restore: return .restore
         case .auto:
             // Same order the judge walks: the kernel band first (it asks the
@@ -388,12 +384,10 @@ struct DriftSettingsView: View {
             case .local: localStatusRows
             case .zeroDay: zeroDayStatusRows
             case .kernel: kernelStatusRows
-            case .direct: tunnelStatusRows(direct: true)
-            case .airlift: tunnelStatusRows(direct: false)
             case .restore: restoreStatusRows
             }
             if autoFallsThrough {
-                Text("自动选择在本机和内核都不满足时，还会依次看免注销直刷、注销直刷和恢复刷，具体走哪条以首页的判断为准。")
+                Text("自动选择在本机和内核都不满足时，还会看恢复刷，具体走哪条以首页的判断为准。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -540,30 +534,6 @@ struct DriftSettingsView: View {
     }
 
     @ViewBuilder
-    private func tunnelStatusRows(direct: Bool) -> some View {
-        HStack {
-            Label("生效方式", systemImage: "hand.tap")
-            Spacer()
-            Text(direct ? "只重启 PosterBoard，不注销" : "注销后生效")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            Label("配对文件", systemImage: "link")
-            Spacer()
-            Text(session.paired ? "已导入" : "未导入")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            Label("隧道状态", systemImage: "antenna.radiowaves.left.and.right")
-            Spacer()
-            Text(tunnelMonitor.status == .ready ? "隧道已连通"
-                 : tunnelMonitor.status == .interfaceUp ? "接口已就绪，等待对端回应"
-                 : "未检测到隧道")
-                .foregroundStyle(.secondary)
-        }
-        Text("能不能用还要看设备系统版本与构建号，刷入时首页会按设备实际版本判断；配对与隧道在上方就能配好。")
-            .font(.caption).foregroundStyle(.secondary)
-    }
 
     @ViewBuilder
     private var restoreStatusRows: some View {

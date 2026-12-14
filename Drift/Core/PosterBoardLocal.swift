@@ -42,24 +42,14 @@ import Darwin
 /// PosterBoard it re-reads the store and the wallpaper appears. It never
 /// borrows the tunnel to restart PosterBoard and never resprings.
 enum PosterBoardEffectKind: String, Sendable {
-    /// PosterBoard was restarted over the tunnel; the wallpaper is visible now.
-    case noRespring
-    /// The wallpaper is written but not visible yet. The completion prompt
-    /// carries a manual respring button.
-    case manualRespring
     /// The local channel wrote the wallpaper; the user closes PosterBoard from
     /// the app switcher to make the system re-read the store.
     case closePosterBoard
-    /// The write was followed by a respring (注销直刷).
-    case respring
 
     /// The short text the apply history stores and the settings list shows.
     var historyLabel: String {
         switch self {
-        case .noRespring: return "免注销"
-        case .manualRespring: return "写入后手动注销"
         case .closePosterBoard: return "写入后关闭 PosterBoard"
-        case .respring: return "注销"
         }
     }
 }
@@ -70,9 +60,6 @@ struct PosterBoardEffect: Equatable, Sendable {
     let headline: String
     /// Why, in the user's terms.
     let detail: String
-
-    /// Whether the completion prompt should offer the manual respring button.
-    var needsManualRespring: Bool { kind == .manualRespring }
 
     /// The short text the apply history stores and the settings list shows.
     var historyLabel: String { kind.historyLabel }

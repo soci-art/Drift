@@ -127,15 +127,15 @@ struct DriftHomeView: View {
         return major == 17 || major == 18
     }
 
-    /// #337's three conditions at once: the local channel is
-    /// blocked by the signature alone (system in range, no usable
-    /// storage area in the signature) and neither tunnel channel
-    /// is available either — the user has no working route, and
-    /// the signature is the one thing standing in the way.
+    /// #337's conditions at once: the local channel is blocked by
+    /// the signature alone (system in range, no usable storage area
+    /// in the signature) and Hotd0g直刷 is not available either —
+    /// the user has no working on-device route, and the signature
+    /// is the one thing standing in the way.
     private var signatureNoticeApplies: Bool {
         InstallEnvironment.blockedBySignatureOnly(version: localVersion, build: localBuild)
             && !judgement.options.contains {
-                ($0.mode == .direct || $0.mode == .airlift) && $0.available
+                $0.mode == .zeroDay && $0.available
             }
     }
 
@@ -189,15 +189,6 @@ struct DriftHomeView: View {
                    "本机直刷可用（本机 \(system)）：现在就能刷，不用配对，也不用开隧道。")
                 : (.local, "本机直刷不可用", false,
                    InstallEnvironment.localReason(version: localVersion, build: localBuild))
-        case .noRespring, .respring:
-            let option = judged.options.first { $0.mode == pick.channel }
-            if option?.available ?? false {
-                return (pick, "\(pick.label)可用", true,
-                        pick == .noRespring
-                            ? "免注销直刷可用：隧道已连通，刷完即生效，无需注销。"
-                            : "注销直刷可用：隧道已连通，刷完注销后生效。")
-            }
-            return (pick, "\(pick.label)不可用", false, option?.reason ?? "")
         case .auto:
             return (.auto, "自动选择", false, judged.reason)
         }
@@ -406,7 +397,7 @@ struct DriftHomeView: View {
             DriftFlowLayout { tunnelPills }
             if !session.paired {
                 Button { importingPairing = true } label: {
-                    Label("导入配对文件（只走两条隧道通道时才需要）", systemImage: "link.badge.plus")
+                    Label("导入配对文件（恢复刷 / 壁纸管理才需要）", systemImage: "link.badge.plus")
                 }
                 .driftGlassButton()
             }
@@ -417,7 +408,7 @@ struct DriftHomeView: View {
 
     @ViewBuilder
     private var tunnelPills: some View {
-        DriftPill(text: "走隧道通道需要", tint: .secondary)
+        DriftPill(text: "恢复刷需要", tint: .secondary)
         DriftPill(text: session.paired ? "已配对" : "未配对",
                   tint: session.paired ? .green : .orange)
         DriftPill(text: tunnelMonitor.status == .ready ? "隧道已连通"
@@ -739,21 +730,6 @@ struct DriftHomeView: View {
                 Text(statusLine).font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // A written wallpaper that is not visible yet is not a failed run:
-            // the user decides whether to respring. Drift never does it itself.
-            if session.lastEffect?.needsManualRespring == true {
-                Button {
-                    Task {
-                        let triggered = await MainActor.run { NeoSpring.trigger() }
-                        statusLine = triggered
-                            ? "已触发注销；PosterBoard 重新启动后会读到新壁纸。"
-                            : "现在没有可用的窗口触发注销，请手动从系统里注销一次。"
-                    }
-                } label: {
-                    Label("手动注销", systemImage: "arrow.clockwise.circle")
-                }
-                .driftGlassButton()
-            }
             if manualPick == .kernel || judgement.useKernel {
                 NativeNote("内核直刷写完会打开 PosterBoard，上滑关掉它就能生效，也可以用下面的「注销」。")
             } else if judgement.mode.isOnDevice {
@@ -761,7 +737,7 @@ struct DriftHomeView: View {
                     ? "Hotd0g直刷不用配对文件、不用开隧道，也不挑签名。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。"
                     : "本机直刷不用配对文件、不用开隧道。刷完打开 PosterBoard，再从应用切换器上滑关掉，它重开后壁纸就生效。")
             } else if !session.paired {
-                NativeNote("隧道通道要先导入配对文件，本机直刷不用。iOS 26.0–26.6.1 不挑签名、不用组；其他版本需要带能用的组。")
+                NativeNote("恢复刷要先导入配对文件，本机直刷不用。iOS 26.0–26.6.1 不挑签名、不用组；其他版本需要带能用的组。")
             } else if selection.tendies.isEmpty && !imports.isEmpty {
                 NativeNote("在上面的列表里点圆圈勾选要刷的包。")
             }
@@ -828,7 +804,7 @@ struct DriftHomeView: View {
             if manualPick == .kernel || judgement.useKernel {
                 NativeNote("内核直刷写完后，上滑关掉 PosterBoard 或用注销生效。")
             } else {
-                NativeNote("隧道通道（免注销 / 注销直刷）刷完会自动处理生效，不用在这里操作。")
+                NativeNote("本机直刷和 Hotd0g直刷刷完，结束 PosterBoard 就生效；也可以用上面的「注销」。")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

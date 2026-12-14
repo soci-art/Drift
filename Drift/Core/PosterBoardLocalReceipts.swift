@@ -2,6 +2,9 @@ import Foundation
 
 /// Which channel wrote a descriptor. The raw values are the fixed method
 /// names, so a receipt reads the same in the list as the home card.
+/// `direct` / `airlift` are the two tunnel channels removed on 2026-12-14:
+/// the cases stay so receipts those channels wrote still decode, list and
+/// delete over the tunnel from the management page.
 enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendable {
     case local = "本机直刷"
     case direct = "免注销直刷"
@@ -117,42 +120,7 @@ enum PosterBoardLocalReceipts {
                  note: placed.note)
     }
 
-    /// The descriptors a tunnel run actually wrote. Only the confirmed ones
-    /// get a receipt: an unconfirmed write must not become deletable evidence
-    /// of a wallpaper the store may never have indexed.
-    struct TunnelWrite {
-        let pack: String
-        let extensionID: String
-        let folderName: String
-        let numericID: Int
-        /// 原样写兜底的目标目录；nil 走 `descriptorsParentPath` 的老路。
-        /// `var` 不是随手写的：带默认值的 `let` 不进成员初始化器，
-        /// 调用处传 parent/note 会被判多余参数（2026-12-02 构建实证）。
-        var parent: String? = nil
-        var note: String? = nil
-    }
 
-    static func remember(_ writes: [TunnelWrite],
-                         confirmed: Set<String>,
-                         container: String,
-                         structureVersion: Int,
-                         channel: PosterBoardReceiptChannel) {
-        guard channel.isTunnel else { return }
-        for write in writes
-        where confirmed.contains("\(write.extensionID)/\(write.folderName)") {
-            remember(pack: write.pack,
-                     channel: channel,
-                     extensionID: write.extensionID,
-                     generation: structureVersion,
-                     folderName: write.folderName,
-                     numericID: write.numericID,
-                     parent: write.parent ?? PosterBoard.descriptorsParentPath(
-                        container: container,
-                        structureVersion: structureVersion,
-                        extensionID: write.extensionID),
-                     note: write.note)
-        }
-    }
 
     /// The descriptors one kernel run wrote (#334). Same rule as the
     /// tunnel journal: only the post-write-verified ones get a

@@ -191,7 +191,7 @@ struct AboutAppView: View {
     private var creditCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("来源").font(.subheadline.weight(.semibold))
-            Text("独立应用，只保留刷壁纸功能。设备写入核心源自 AirCard-iOS（Mak5er 著，MIT 许可证）的隧道写入核心（回环隧道、配对、同步写入、注入）；免注销生效、商店枚举与本机直刷通道、界面为 Drift 自有部分（AGPL-3.0）。")
+            Text("独立应用，只保留刷壁纸功能。设备写入核心源自 AirCard-iOS（Mak5er 著，MIT 许可证）的隧道写入核心（回环隧道、配对、同步写入、注入）；商店枚举与本机直刷通道、界面为 Drift 自有部分（AGPL-3.0）。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
