@@ -67,7 +67,7 @@ enum KernelDirectBackups {
             do {
                 try manager.removeItem(at: directory)
             } catch {
-                throw DriftError("清理内核数据库备份失败：\(error.localizedDescription)")
+                throw DriftError("清理数据库备份失败：\(error.localizedDescription)")
             }
         }
         return ClearResult(before: before, after: measure())
