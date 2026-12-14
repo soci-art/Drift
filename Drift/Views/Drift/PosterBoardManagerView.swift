@@ -67,9 +67,20 @@ struct PosterBoardManagerView: View {
             version: WorseQueryEscape.processVersion).ready
     }
 
+    /// The Hotd0g route, judged exactly as the store listing judges
+    /// it: in range on this device. This gate was missing when
+    /// Hotd0g was added (2026-12-12) — on a device where it is the
+    /// only route (iOS 27.3, no pairing), the label fell through to
+    /// 不可用 and the delete button stayed disabled even though the
+    /// page had just scanned the store through Hotd0g (user log,
+    /// 2026-12-14). Same shape as the kernel gate above (#334).
+    private var zeroDayAvailable: Bool {
+        ZeroDayEscape.isSupportedOnThisDevice
+    }
+
     private var routeLabel: String {
         if tunnelReady { return "隧道" }
-        if localAvailable { return "本机" }
+        if localAvailable || zeroDayAvailable { return "本机" }
         if kernelAvailable { return "内核" }
         return "不可用"
     }
@@ -80,9 +91,14 @@ struct PosterBoardManagerView: View {
     /// carries no management surface. The one way left to delete a
     /// wallpaper there is switching the system language, which resets
     /// the whole store — the message says exactly that.
+    ///
+    /// Hotd0g直刷 (2026-12-12) reads and deletes the store on these
+    /// systems too, so since then the block only stands where
+    /// Hotd0g is out of range as well.
     private var restoreOnlyBlock: String? {
         guard PosterBoardManagement.restoreOnlySystem(
-            version: identity.version, build: identity.buildVersion)
+            version: identity.version, build: identity.buildVersion),
+            !ZeroDayEscape.isSupportedOnThisDevice
         else { return nil }
         return "这台设备是 \(SystemVersionName.display(version: identity.version, build: identity.buildVersion))："
             + "能读壁纸商店的通道都已被系统修复，只剩恢复刷能刷入，而恢复刷不带管理功能，所以本机壁纸管理不可用。"
