@@ -15,7 +15,9 @@ import Hotd0g
 /// cannot `lstat`, which is exactly what a container we have never touched
 /// looks like.
 ///
-/// The published range is iOS 15.0 – 27.3 (RC). The bridge (`Hotd0g`) does the
+/// The published range started at iOS 15.0 and stopped at 27.3 (RC); the
+/// gate itself only enforces the floor (17.0) — 27.3 正式版 still resolves.
+/// The bridge (`Hotd0g`) does the
 /// XPC round trip and the bookmark rebuild; this type owns the policy:
 ///
 ///  * a version gate, so an obviously-patched system is refused before any
@@ -45,9 +47,10 @@ enum ZeroDayEscape {
     /// show its verdict can re-render without polling `lastReport`.
     static let probeDidFinishNotification = Notification.Name("DriftZeroDayProbeDidFinish")
 
-    /// The range the chain was published for: iOS 15.0 up to the 27.3 RC.
-    static let floorVersion = "15.0"
-    static let ceilingVersion = "27.3"
+    /// The floor the chain was published for. There is no ceiling: the
+    /// exploit kept working on iOS 27.3 正式版 (2026-12-15), so the gate only
+    /// checks the lower bound and the runtime probe decides the rest.
+    static let floorVersion = "17.0"
 
     // MARK: - Reports
 
@@ -116,9 +119,9 @@ enum ZeroDayEscape {
         var errorDescription: String? {
             switch self {
             case .unsupportedSystem(let version):
-                return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)；这台设备报告的是 "
+                return "Hotd0g直刷从 iOS \(floorVersion) 起可用（不设上限）；这台设备报告的是 "
                     + (version.isEmpty ? "未知系统" : "iOS \(version)") + "。"
-                    + "这条链是公开的 0day，系统一旦更新就没了——更新后的版本请改用别的刷入方式。"
+                    + "这条链是公开的 0day，哪天被系统补掉，探测就会失败——以界面上的探测结论为准。"
             case .probeFailed(let report):
                 let hint: String
                 if report.detail.contains("no pid") {
@@ -177,17 +180,16 @@ enum ZeroDayEscape {
     static var processVersion: String { WorseQueryEscape.processVersion }
     static var processBuildVersion: String { WorseQueryEscape.processBuildVersion }
 
-    /// Whether the running system is inside the published range.
+    /// Whether the running system is at or above the floor.
     ///
-    /// Judged on the three-part version, not the build: unlike the worse_query
-    /// range there is no build-specific exception here, and 27.3.1 / 27.4 are
-    /// past the ceiling on their own.
+    /// Only a lower bound: the public write-up stopped at 27.3, but the chain
+    /// still worked on 27.3 正式版, so an upper bound would refuse the build a
+    /// user has already verified. Whether it works is answered by the probe.
     static func isSupported(version: String) -> Bool {
-        guard let low = PosterBoard.compareVersion(version, floorVersion),
-              let high = PosterBoard.compareVersion(version, ceilingVersion) else {
+        guard let low = PosterBoard.compareVersion(version, floorVersion) else {
             return false
         }
-        return low >= 0 && high <= 0
+        return low >= 0
     }
 
     static var isSupportedOnThisDevice: Bool {
@@ -214,7 +216,7 @@ enum ZeroDayEscape {
     /// for the judgement card, the engine's check and the row's disabled state.
     static var unavailableReason: String {
         if !isSupportedOnThisDevice {
-            return "Hotd0g直刷只支持 iOS \(floorVersion)–\(ceilingVersion)，"
+            return "Hotd0g直刷从 iOS \(floorVersion) 起可用（不设上限），"
                 + "这台设备报告的是 iOS \(processVersion)。"
         }
         if let report = lastReport, !report.ok {

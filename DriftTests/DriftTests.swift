@@ -81,18 +81,18 @@ final class DriftTests: XCTestCase {
     // MARK: - Hotd0g直刷的版本门
 
     /// The channel's gate is a version comparison, and getting it wrong is
-    /// silent: a typo would either offer the channel on a build that cannot
-    /// run it or hide it on one that can. These are the boundaries the bridge
-    /// and the vendor's own range agree on.
+    /// silent. Only a floor (17.0): the chain still worked on 27.3 正式版, so
+    /// there is no upper bound — the runtime probe answers the rest.
     func testZeroDayVersionGate() {
-        XCTAssertTrue(ZeroDayEscape.isSupported(version: "15.0"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "15.0"))
+        XCTAssertFalse(ZeroDayEscape.isSupported(version: "16.7"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "17.0"))
         XCTAssertTrue(ZeroDayEscape.isSupported(version: "18.7.2"))
         XCTAssertTrue(ZeroDayEscape.isSupported(version: "26.1"))
         XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.2"))
         XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.3"))
-        XCTAssertFalse(ZeroDayEscape.isSupported(version: "14.8"))
-        XCTAssertFalse(ZeroDayEscape.isSupported(version: "27.3.1"))
-        XCTAssertFalse(ZeroDayEscape.isSupported(version: "28.0"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "27.3.1"))
+        XCTAssertTrue(ZeroDayEscape.isSupported(version: "28.0"))
         XCTAssertFalse(ZeroDayEscape.isSupported(version: "garbage"))
     }
 
