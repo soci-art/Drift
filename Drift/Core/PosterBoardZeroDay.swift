@@ -7,9 +7,9 @@ import Foundation
 /// 本机直刷 needs `worse_query` (a signed App Group) and only covers the bands
 /// upstream verified. Hotd0g直刷 needs neither: the chain gets a sandbox
 /// extension for any path under `/private/var/mobile` by making
-/// `siriactionsd` resolve a forged bookmark, so the same write lands on iOS
-/// 15.0 through 27.3 without a pairing record, a tunnel, a kernel chain or a
-/// usable group.
+/// `siriactionsd` resolve a forged bookmark, so the same write lands from
+/// iOS 17.0 up (no ceiling; 27.3 正式版 still works) without a pairing record,
+/// a tunnel, a kernel chain or a usable group.
 ///
 /// ## What it reuses
 ///
