@@ -10,7 +10,7 @@ import UIKit
 /// Collection #270 (Grace, 2026-11-13) cut the page down to the sealed
 /// restore row and the version table — nothing else is left below the
 /// table. (The reward code that once ended the page lives on the
-/// About page now; see AboutAppView.)
+/// welcome page now; see WelcomeView.)
 struct DriftAboutView: View {
     var body: some View {
         NavigationStack {
@@ -23,10 +23,9 @@ struct DriftAboutView: View {
                         // eight fact rows that used to follow the table
                         // are gone — the page ends with the table.
                         // The reward code that #271 put below it moved
-                        // to the About page (AboutAppView) with the
-                        // #295/#297 merge, and the AirCard-iOS/MIT
-                        // attribution lives there and in the repo-root
-                        // NOTICE.
+                        // to the welcome page (WelcomeView), and the
+                        // AirCard-iOS/MIT attribution lives there and
+                        // in the repo-root NOTICE.
                     }
                     .padding(16)
                     .driftPageWidth()

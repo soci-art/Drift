@@ -15,7 +15,6 @@ struct DriftSettingsView: View {
     @State private var importingPairing = false
     /// Bumped when a hotd0g probe finishes, so the 运行时探测 row re-renders.
     @State private var zeroDayProbeRevision = 0
-    @State private var showGuide = false
     @State private var confirmResetPairing = false
     @State private var history: [ApplyHistory.Record] = ApplyHistory.load()
     /// #315: the merged history rows, rebuilt only when the page
@@ -72,7 +71,6 @@ struct DriftSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                aboutEntrySection
                 announcementSection
                 connectionSection
                 methodStatusSection
@@ -104,9 +102,6 @@ struct DriftSettingsView: View {
                 } onCancel: {
                     importingPairing = false
                 }
-            }
-            .sheet(isPresented: $showGuide) {
-                FirstRunView(onClose: { showGuide = false })
             }
             .sheet(isPresented: $showAnnouncement) {
                 AppAnnouncementView(manualEntry: true) { showAnnouncement = false }
@@ -233,28 +228,6 @@ struct DriftSettingsView: View {
         showExportPopup = true
     }
 
-    // MARK: - About entry
-
-    /// The About page's entry (Grace, 2026-11-13, #295/#297 merged):
-    /// pinned at the very top of Settings, above even the announcement
-    /// row. The author, the GitHub links, the QQ group card, the
-    /// reward code and the tunnel-core credit all live on that page
-    /// now — the small About section that used to sit at the bottom
-    /// of this list is gone, its contents moved there.
-    private var aboutEntrySection: some View {
-        Section {
-            NavigationLink {
-                AboutAppView()
-            } label: {
-                Label("关于此 App", systemImage: "info.circle")
-            }
-            // The 实验性功能 page that sat here (#329) was deleted
-            // whole (Grace, 2026-11-22): once 内核直刷 and 恢复刷
-            // graduated and their switches went, the page held only
-            // two explanation cards under an "experimental" name.
-        }
-    }
-
     // MARK: - Announcement
 
     /// The update announcement, re-openable from Settings (Grace,
@@ -303,11 +276,6 @@ struct DriftSettingsView: View {
                      : tunnelMonitor.status == .interfaceUp ? "接口已就绪，等待对端回应"
                      : "未检测到隧道")
                     .foregroundStyle(.secondary)
-            }
-            Button {
-                showGuide = true
-            } label: {
-                Label("重新打开设置向导", systemImage: "wand.and.stars")
             }
             // Collection #239 (Grace, 2026-11-12): no tutorial entry in
             // Settings — the tutorial lives on the Home page only (#230).
