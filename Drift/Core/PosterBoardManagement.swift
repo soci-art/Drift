@@ -511,10 +511,12 @@ enum PosterBoardManagement {
         ) else { return nil }
         var line = "商店状态：登记 \(result.rows) 条 · 目录 \(result.files) 个"
         if result.rowsWithoutFiles > 0 {
-            line += " · 失效登记 \(result.rowsWithoutFiles) 条（可清理）"
+            line += " · 失效登记 \(result.rowsWithoutFiles) 条（记录在、文件没了，可清理）"
         }
         if result.filesWithoutRows > 0 {
-            line += " · 未登记 \(result.filesWithoutRows) 个"
+            // 直刷只写文件，行由系统重启时补：刚刷完、还没关过 PosterBoard 时
+            // 必然看到「未登记」，那是正常状态，不是坏了。
+            line += " · 未登记 \(result.filesWithoutRows) 个（刚刷完、系统还没重启收录时属正常）"
         }
         if result.rowsWithoutFiles == 0 && result.filesWithoutRows == 0 {
             line += " · 库与磁盘一致"
