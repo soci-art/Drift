@@ -247,13 +247,13 @@ struct FirstRunView: View {
         SlideLayout(
             art: { FirstRunWelcomeArt(active: page == 0) },
             title: "Drift",
-            subtitle: LocalizedStringKey(localReady
-                ? "给这台 iPhone 刷入交互壁纸。本机直刷已可用，可以直接完成设置。"
-                : "给这台 iPhone 刷入交互壁纸。本机直刷不可用，先走完隧道与配对两个步骤。"))
+            subtitle: LocalizedStringKey(onDeviceReady
+                ? "给这台 iPhone 刷入交互壁纸。本机已有可用的刷入方式，可以直接完成设置。"
+                : "给这台 iPhone 刷入交互壁纸。本机方式都不可用，先走完隧道与配对两个步骤。"))
         {
             VStack(alignment: .leading, spacing: 12) {
-                if localReady {
-                    NativeNote("本机直刷可用（iOS \(WorseQueryEscape.processVersion)，进程带着可用的访问权限）：直接点「完成设置」就能刷，下面的隧道与配对只是恢复刷才需要。")
+                if onDeviceReady {
+                    NativeNote("本机已有可用的刷入方式（iOS \(WorseQueryEscape.processVersion)）：直接点「完成设置」就能刷，下面的隧道与配对只是恢复刷才需要。")
                 }
                 stepCard(number: 1, title: "隧道", done: tunnel.isReady,
                          working: tunnel == .peerUnreachable, status: tunnel.shortText,
@@ -262,8 +262,8 @@ struct FirstRunView: View {
                          working: wirelessPair.isRunning,
                          status: pairingReady ? "配对记录已就位" : "尚无配对记录",
                          destination: 2)
-                NativeNote(localReady
-                    ? "第 1、2 步可选：只有想用恢复刷时才需要；本机直刷不用配对，也不用隧道。"
+                NativeNote(onDeviceReady
+                    ? "第 1、2 步可选：只有想用恢复刷时才需要；本机方式不用配对，也不用隧道。"
                     : "第 2 步可以在电脑上用 iLoader 配对——生成配对文件后传到这台 iPhone 上导入。")
                 NativeNote("隧道状态实时检测：打开 App 之后再连上隧道，这一页会自动变绿，不用重开 App。")
             }
@@ -370,8 +370,8 @@ struct FirstRunView: View {
             subtitle: "点完成会连上设备并打开主页。")
         {
             VStack(alignment: .leading, spacing: 12) {
-                if localReady {
-                    NativeNote("本机直刷可用：现在就能完成设置并刷壁纸，不需要配对或隧道。下面的两步可以以后在设置里补。")
+                if onDeviceReady {
+                    NativeNote("本机已有可用的刷入方式：现在就能完成设置并刷壁纸，不需要配对或隧道。下面的两步可以以后在设置里补。")
                 }
                 stepCard(number: 1, title: "隧道（可选）", done: tunnel.isReady,
                          working: tunnel == .peerUnreachable, status: tunnel.shortText,
@@ -382,7 +382,7 @@ struct FirstRunView: View {
                          destination: 2)
                 NativeNote("点「完成设置」后打开壁纸页。")
                 if !canFinish {
-                    NativeNote("本机直刷不可用，所以完成按钮要等隧道和配对都就绪。")
+                    NativeNote("本机方式都不可用，所以完成按钮要等隧道和配对都就绪。")
                 }
             }
         }
@@ -509,15 +509,21 @@ struct FirstRunView: View {
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    /// The in-process route needs neither the tunnel nor a pairing record, so
-    /// when it is usable the guide must not put its two optional steps in front
-    /// of Finish. Only a device that cannot use it walks the full flow.
+    /// The on-device routes need neither the tunnel nor a pairing record, so
+    /// when any of them is usable the guide must not put its two optional
+    /// steps in front of Finish. The tunnel steps only gate a device with no
+    /// on-device route, where restore is the way left.
     private var localReady: Bool {
         WorseQueryEscape.isAvailable(deviceVersion: WorseQueryEscape.processVersion,
                                        buildVersion: WorseQueryEscape.processBuildVersion)
     }
 
-    private var canFinish: Bool { localReady || (tunnel.isReady && pairingReady) }
+    private var onDeviceReady: Bool {
+        localReady || ZeroDayEscape.isSupportedOnThisDevice
+            || KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
+    }
+
+    private var canFinish: Bool { onDeviceReady || (tunnel.isReady && pairingReady) }
 
     // MARK: - Actions
 
@@ -526,8 +532,8 @@ struct FirstRunView: View {
     /// Drift has no media feature: unlike the app this guide came from,
     /// finishing setup here deliberately does NOT start a photo/video copy.
     private func finish() {
-        firstRun.complete(reason: localReady
-            ? "本机直刷已就绪；隧道和配对可选"
+        firstRun.complete(reason: onDeviceReady
+            ? "本机方式已就绪；隧道和配对可选"
             : "隧道和配对记录都已就绪")
         onClose?()
     }
