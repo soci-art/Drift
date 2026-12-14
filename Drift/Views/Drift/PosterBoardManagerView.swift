@@ -80,7 +80,11 @@ struct PosterBoardManagerView: View {
 
     private var routeLabel: String {
         if tunnelReady { return "隧道" }
-        if localAvailable || zeroDayAvailable { return "本机" }
+        if localAvailable { return "本机" }
+        // Hotd0g is its own route, so it gets its own name: on a device where it
+        // is the only one (27.3, no pairing) the chip used to say 本机, naming a
+        // channel that was not the one doing the work.
+        if zeroDayAvailable { return "Hotd0g" }
         if kernelAvailable { return "内核" }
         return "不可用"
     }
