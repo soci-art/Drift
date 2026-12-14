@@ -299,7 +299,7 @@ enum LogPackage {
             }
         }
         if backupFiles == 0 {
-            missing.append("PosterBoard/KernelDirectDatabaseBackups（这台机器没有内核数据库备份）")
+            missing.append("PosterBoard/KernelDirectDatabaseBackups（这台机器没有旧数据库备份）")
         }
 
         // The machine-readable half (2026-12-12): one JSON line per channel step
