@@ -111,13 +111,6 @@ struct DriftTutorialChannelView: View {
                 "设备上要能用到 iCloud Drive：伪造书签需要一个真实 FileProvider 文件的书签做载体",
                 "打开 App 会自动探测一次，选中这个方式、以及写入前还会再探；探测不过就不写",
             ]
-        case .noRespring, .respring:
-            return [
-                "配对文件（先配对一次，之后一直能用）",
-                "隧道：刷的时候开着 LocalDevVPN，手机连着 Wi-Fi",
-                "系统在 iOS 18.0 到 iOS 27.1 正式版之间；iOS 27.2 只支持 beta 1 / beta 2，iOS 27.2 正式版用不了",
-                "签名不限：哪种签名装的都行",
-            ]
         case .kernel:
             return [
                 "没有额外开关，选了内核直刷，在系统和机型支持范围内就能用",
@@ -148,12 +141,7 @@ struct DriftTutorialChannelView: View {
                 "回到桌面后检查描述文件还在不在，不在了就重新安装",
             ]
         }
-        let third = switch channel {
-        case .noRespring, .local, .zeroDay, .kernel, .restore:
-            "点「刷入」，等它写完（手机保持解锁，别切走）"
-        case .respring:
-            "点「刷入」，等它写完（手机保持解锁，别切走；写完会提示你注销）"
-        }
+        let third = "点「刷入」，等它写完（手机保持解锁，别切走）"
         return [
             "在壁纸页点「导入」，选一个 .tendies 壁纸包",
             "刷入方式选「\(channel.title)」",
@@ -186,28 +174,6 @@ struct DriftTutorialChannelView: View {
                 pickWallpaper,
                 ("第一次刷特别慢？",
                  "正常。第一次要在手机里找壁纸存放的位置，找到就会记住，之后再刷就快了。"),
-            ]
-        case .noRespring:
-            return [
-                ("隧道连不上？",
-                 "先确认 LocalDevVPN 开着、Wi-Fi 连着；还不行就关掉 LocalDevVPN 再打开。再不行，重启一次手机——配对不用重做。"),
-                ("刷完了，壁纸没变？",
-                 "到主界面下面的「刷新与生效」里点一次「结束 PosterBoard」，再回锁屏看。"),
-                pickWallpaper,
-                ("每次刷都要配对吗？",
-                 "不用。配对一次、文件导进来之后，一直能用。"),
-            ]
-        case .respring:
-            return [
-                ("注销是什么？会丢东西吗？",
-                 "注销就是手机界面重启一遍，几秒钟就回来，App 和里面的东西都不受影响。这个方式写完必须注销一次才生效。"),
-                ("刷完没有自动注销？",
-                 "到主界面下面的「刷新与生效」里点「立即注销」，补一次就行。"),
-                ("隧道连不上？",
-                 "先确认 LocalDevVPN 开着、Wi-Fi 连着；还不行就关掉 LocalDevVPN 再打开。再不行，重启一次手机——配对不用重做。"),
-                pickWallpaper,
-                ("每次刷都要配对吗？",
-                 "不用。配对一次、文件导进来之后，一直能用。"),
             ]
         case .restore:
             return [
@@ -333,21 +299,6 @@ struct DriftTutorialChannelView: View {
     @ViewBuilder
     private var effectCard: some View {
         switch channel {
-        case .noRespring:
-            heroCard(tint: .green, icon: "checkmark.circle.fill",
-                     title: "刷完直接生效，什么都不用做") {
-                Text("写完之后，Drift 会让壁纸界面自己重读一遍新壁纸，不用注销、不用划掉任何东西。最后长按锁屏（或打开「设置 → 墙纸」），选刚刷的这张设成当前壁纸就行。")
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        case .respring:
-            heroCard(tint: .purple, icon: "arrow.clockwise.circle.fill",
-                     title: "写完注销一次，回来就生效") {
-                numberedSteps([
-                    "写完后 Drift 会提示你注销，点确认，手机界面会重启一遍（几秒钟，东西不丢）",
-                    "回来之后，长按锁屏（或打开「设置 → 墙纸」），在列表里选刚刷的这张，设成当前壁纸",
-                ], tint: .purple)
-            }
         case .local, .zeroDay:
             heroCard(tint: channel == .zeroDay ? .teal : .blue, icon: "hand.tap.fill",
                      title: "把壁纸界面从后台划掉") {

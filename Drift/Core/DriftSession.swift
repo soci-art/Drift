@@ -62,10 +62,9 @@ final class DriftSession: ObservableObject {
     @Published var coverShowsProgress = false
 
     enum CoverKind {
-        case restartingPosterBoard, respringing, repairing
+        case respringing, repairing
         var title: String {
             switch self {
-            case .restartingPosterBoard: return "正在重启 PosterBoard"
             case .respringing: return "正在注销"
             case .repairing: return "正在修复"
             }
@@ -442,15 +441,6 @@ final class DriftSession: ObservableObject {
     /// Restart PosterBoard under its cover (#201): the bar sits on the
     /// first of the two phases (kill → relaunch) while the attempt is
     /// in flight and completes when the result lands.
-    func restartPosterBoardUnderCover() async -> (confirmed: Bool, status: PosterRefresh.Status) {
-        cover = .restartingPosterBoard
-        coverProgress = 0.5
-        defer { cover = nil; coverProgress = nil }
-        let result = await PosterRefresh.attempt(pairingPath: AppPaths.pairingFile.path)
-        coverProgress = 1
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        return result
-    }
 
     /// Trigger the respring under a cover (#212, post-delete tunnel
     /// activations only). The respring itself ends the UI moments
@@ -509,7 +499,6 @@ final class DriftSession: ObservableObject {
             if !receipts.isEmpty {
                 let states = await PosterBoardManagement.reconcile(
                     receipts,
-                    tunnelReady: TunnelMonitor.shared.status == .ready,
                     log: { DriftEngine.shared.log($0) })
                 let dup = Set(receipts.filter { states[$0.id] == .inStore }.map(\.pack))
                 if let first = selection.tendies.first(where: { dup.contains($0.name) }) {
@@ -603,22 +592,6 @@ final class DriftSession: ObservableObject {
                     return (true, "\(effect.headline)。\(hint)", effect)
                 }
                 return (true, "刷入完成，壁纸已写入。\(hint)", nil)
-            case .direct:
-                if let verification, verification.allConfirmed {
-                    return (true, "刷入完成：已核验，\(verification.confirmed.count) 张描述符都在设备商店里。\(effect?.detail ?? "") ", effect)
-                }
-                if let verification {
-                    return (true, "已写入、未确认显示：\(verification.summary)。文件已送达，但设备商店没有确认收录——先去壁纸库看一眼；没有的话把日志包发出来排查", effect)
-                }
-                return (true, "刷入完成：\(effect?.detail ?? "免注销生效")", effect)
-            case .airlift:
-                if let verification, verification.allConfirmed {
-                    return (true, "刷入完成：已核验，\(verification.confirmed.count) 张描述符都在设备商店里，设备将注销生效。", effect)
-                }
-                if let verification {
-                    return (true, "已写入、未确认显示：\(verification.summary)。文件已送达，但设备商店没有确认收录——先去壁纸库看一眼；没有的话把日志包发出来排查", effect)
-                }
-                return (true, "刷入完成，设备将注销生效。", effect)
             case .backup:
                 return (true, "刷入完成，设备将重启生效", nil)
             }
@@ -1013,8 +986,8 @@ struct DriftModeAvailability: Identifiable, Equatable {
     var id: String { mode.rawValue }
 }
 
-/// The user's method pick. Six methods, exactly as named: 自动选择 and the
-/// five channels. The kernel pick is always in the list (Grace,
+/// The user's method pick. Five methods, exactly as named: 自动选择 and the
+/// four channels. The kernel pick is always in the list (Grace,
 /// 2026-11-15); its channel is not a `PosterBoardApplyMode` — the judge
 /// handles the pick directly. The restore pick joined the list on
 /// 2026-11-19 (Grace): selectable, badged 实验， mirroring the kernel
@@ -1024,8 +997,6 @@ struct DriftModeAvailability: Identifiable, Equatable {
 /// `DriftRestoreGate` remains only as an emergency stop.
 enum DriftMethodPick: String, CaseIterable, Identifiable {
     case auto
-    case noRespring
-    case respring
     case local
     case zeroDay
     case kernel
@@ -1036,8 +1007,6 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .auto: return "自动选择"
-        case .noRespring: return "免注销直刷"
-        case .respring: return "注销直刷"
         case .local: return "本机直刷"
         case .zeroDay: return "Hotd0g直刷"
         case .kernel: return "内核直刷"
@@ -1050,8 +1019,6 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .auto: return "按条件自动挑选通道"
-        case .noRespring: return "隧道写入 · 刷完即生效，无需注销"
-        case .respring: return "隧道写入 · 注销后生效"
         case .local: return "本机写入，免配对、免隧道"
         case .zeroDay: return "本机逃逸写入 · 免配对、免隧道、不需要 App Group"
         case .kernel: return "内核写入，免配对、免隧道、不要求签名"
@@ -1065,8 +1032,6 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
     var channel: PosterBoardApplyMode? {
         switch self {
         case .auto, .kernel, .restore: return nil
-        case .noRespring: return .direct
-        case .respring: return .airlift
         case .local: return .worseQuery
         case .zeroDay: return .zeroDay
         }
@@ -1076,8 +1041,6 @@ enum DriftMethodPick: String, CaseIterable, Identifiable {
     /// thing now: let Drift choose. Only the three new raw values are picks.
     static func fromStored(_ raw: String?) -> DriftMethodPick {
         switch raw {
-        case "noRespring": return .noRespring
-        case "respring": return .respring
         case "local": return .local
         case "zeroDay": return .zeroDay
         case "kernel": return .kernel
@@ -1144,18 +1107,12 @@ enum DriftJudge {
         let localSealed: Bool
         let zeroDayReady: Bool
         let zeroDayWhy: String
-        let directReady: Bool
-        let directWhy: String
-        let respringReady: Bool
-        let respringWhy: String
         let restoreReady: Bool
         let restoreWhy: String
 
         func isAvailable(_ mode: PosterBoardApplyMode) -> Bool {
             switch mode {
             case .backup: return restoreReady
-            case .direct: return directReady
-            case .airlift: return respringReady
             case .worseQuery: return localReady
             case .zeroDay: return zeroDayReady
             }
@@ -1164,80 +1121,12 @@ enum DriftJudge {
         func why(_ mode: PosterBoardApplyMode) -> String {
             switch mode {
             case .backup: return restoreWhy
-            case .direct: return directWhy
-            case .airlift: return respringWhy
             case .worseQuery: return localWhy
             case .zeroDay: return zeroDayWhy
             }
         }
     }
 
-    /// The session layer's segment closures on the tunnel channels,
-    /// returned as the reason they are closed (nil = this segment does
-    /// not close them). `premises` folds the result into its tunnel
-    /// verdict; the management page consults the same function so it
-    /// skips its tunnel read on exactly the segments closed here,
-    /// instead of attempting the read and falling back every time
-    /// (Grace, 2026-12-01).
-    static func tunnelSegmentClosure(version: String, build: String) -> String? {
-        if let order = PosterBoard.compareVersion(version, "18"), order < 0 {
-            // #314 (Grace, 2026-11-13): the tunnel floor is iOS 18.0
-            // now, judged here at the session layer (the channels'
-            // own gates are not this layer's to move). The whole 17
-            // band is out: on iOS 17.0 正式版 the device refuses the
-            // container lookup itself — two user logs, all five
-            // lookup shapes disconnected by the device, and even a
-            // build-number query comes back GetProhibited — and no
-            // 17.1–17.7 device has ever produced a successful flash.
-            // Upstream AirCard's floor is 18.0 as well. The app still
-            // installs on 17.0 (its own floor stays) for the sake of
-            // the future on-device routes aimed at that band.
-            return "设备系统是 iOS 17 这一代，隧道通道用不了。"
-        }
-        if let lo = PosterBoard.compareVersion(version, "26.0"), lo >= 0,
-           let hi = PosterBoard.compareVersion(version, "26.2"), hi < 0 {
-            // #331 (Grace, 2026-11-14): the coverage table is the
-            // rulebook for which band opens which channel, and its
-            // 26.0–26.1 row is local-only — the tunnel window opens
-            // at 26.2. The channels' own gates would pass this band
-            // (their floors sit lower), so the closure lives here at
-            // the session layer, beside #314's 17-band closure, rather
-            // than inside either channel.
-            return "设备系统是 iOS 26.0–26.1 正式版，隧道通道在这两版不开，请用本机直刷。"
-        }
-        if let lo = PosterBoard.compareVersion(version, "26.7.3"), lo >= 0,
-           let hi = PosterBoard.compareVersion(version, "27.0"), hi < 0 {
-            // 26.7.3+ tunnel closure (Grace, 2026-11-24): on iOS
-            // 26.7.3 the tunnels still write the descriptor into
-            // the PosterBoard store and the write verifies on disk,
-            // but the system never enrolls it — field-verified on
-            // an iPhone 17 Pro (iOS 26.7.3 正式版, build 23H131):
-            // 18 attempts across 4 packs, both tunnel channels,
-            // after a full reboot and after full resprings, and
-            // the store census never moved (Collections stayed at
-            // 4, every post-write check 在册 0/1). No comparable
-            // tool claims past 26.7.2 either. The channels' own
-            // gates pass this band, so — like the 26.0–26.1
-            // closure above — the closure lives here at the
-            // session layer: past 26.7.2 the whole 26 band is
-            // closed to the tunnels until a route is proven.
-            return "设备系统是 iOS 26.7.3 起，系统不收录隧道写进去的壁纸、刷了也不生效，隧道通道用不了。"
-        }
-        if build.isEmpty,
-           PosterBoard.compareVersion(version, "27.2") == 0 {
-            // #294 (Grace, 2026-11-13): the build number only decides
-            // anything on 27.2 itself — both tunnel channels key their
-            // build lists to exactly that version and pass every other
-            // version on the version alone. The pre-check used to demand
-            // a build number for ALL versions, so a 17.0 device whose
-            // tunnel read came back without one (lockdownd refuses the
-            // key for some devices) had both tunnels condemned before
-            // their own gates ever ran. 27.2 stays fail-closed: its own
-            // gates reject an empty build on their own.
-            return "还没有读到设备构建号（27.2 的可用范围按构建号判断）"
-        }
-        return nil
-    }
 
     private static func premises(identity: DeviceIdentity, tunnelReady: Bool) -> Premises {
         // The local channel judges the app's *own* system, always. Its device
@@ -1264,32 +1153,12 @@ enum DriftJudge {
 
         var tunnelMissing: String?
         if !PairingRecord.isInstalled {
-            tunnelMissing = "还没有配对文件（配对只是走两条隧道通道才需要，本机直刷不需要）"
+            tunnelMissing = "还没有配对文件（配对只是恢复刷才需要，本机直刷不需要）"
         } else if !tunnelReady {
             tunnelMissing = "隧道未连通（打开 LocalDevVPN 并连上 Wi-Fi）"
         } else if identity.version.isEmpty {
             tunnelMissing = "还没有读到设备系统版本"
-        } else if let closure = tunnelSegmentClosure(version: identity.version,
-                                                     build: identity.buildVersion) {
-            tunnelMissing = closure
         }
-
-        let directReady = tunnelMissing == nil
-            && PosterBoardDirect.isAvailable(deviceVersion: identity.version,
-                                             buildVersion: identity.buildVersion)
-        // #332 (Grace, 2026-11-14): the Home rows show ONE short line per
-        // channel. When the tunnel premises themselves pass, a channel's
-        // own refusal can only be its version/build gate (both reason
-        // functions return nothing else), so the session layer states it
-        // in one line and leaves the band detail to the tutorial pages —
-        // the channels' own texts and gates are not touched.
-        let directWhy = tunnelMissing
-            ?? (directReady ? "" : "这个系统版本不支持。")
-        let respringReady = tunnelMissing == nil
-            && Airlift.isSupported(deviceVersion: identity.version,
-                                   buildVersion: identity.buildVersion)
-        let respringWhy = tunnelMissing
-            ?? (respringReady ? "" : "这个系统版本不支持。")
 
         // Restore (opened on the formal line, Grace, 2026-11-22):
         // while the emergency gate is closed the answer stands — not
@@ -1324,10 +1193,6 @@ enum DriftJudge {
             localSealed: localSealed,
             zeroDayReady: zeroDayReady,
             zeroDayWhy: zeroDayWhy,
-            directReady: directReady,
-            directWhy: directWhy,
-            respringReady: respringReady,
-            respringWhy: respringWhy,
             restoreReady: restoreReady,
             restoreWhy: restoreWhy)
     }
@@ -1349,10 +1214,6 @@ enum DriftJudge {
         switch mode {
         case .worseQuery, .zeroDay:
             return "写完提示：打开应用切换器，上滑关闭 PosterBoard，系统重新拉起后生效"
-        case .direct:
-            return "免注销：只重启 PosterBoard；刷新未确认时只提示，可手动注销"
-        case .airlift:
-            return "注销生效"
         case .backup:
             return "重启生效"
         }
@@ -1380,20 +1241,6 @@ enum DriftJudge {
                 // premise is that the probe decides.
                 reason: Self.zeroDayRowReason(p),
                 effect: expectedEffect(for: .zeroDay)),
-            DriftModeAvailability(
-                mode: .direct,
-                available: p.directReady,
-                reason: p.directReady
-                    ? "可用：\(device) 在 18.0–27.1 正式版及 27.2 beta 1 / 2 内"
-                    : p.directWhy,
-                effect: expectedEffect(for: .direct)),
-            DriftModeAvailability(
-                mode: .airlift,
-                available: p.respringReady,
-                reason: p.respringReady
-                    ? "可用：\(device) 在 18.0–27.1 正式版及 27.2 beta 1 / 2 内"
-                    : p.respringWhy,
-                effect: expectedEffect(for: .airlift)),
         ]
     }
 
@@ -1412,7 +1259,7 @@ enum DriftJudge {
     /// first. Restore is not in this order — it is a separate sealed entry and
     /// is never substituted.
     private static func firstAvailable(_ p: Premises) -> PosterBoardApplyMode? {
-        for mode in [PosterBoardApplyMode.worseQuery, .zeroDay, .direct, .airlift]
+        for mode in [PosterBoardApplyMode.worseQuery, .zeroDay]
         where p.isAvailable(mode) {
             return mode
         }
@@ -1425,10 +1272,6 @@ enum DriftJudge {
             return "自动选择：走本机直刷——在 App 内直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
         case .zeroDay:
             return "自动选择：走 Hotd0g直刷——借 VoiceShortcuts 的沙盒越权在 App 内写进商店容器，不用配对、不用隧道、不挑签名；刷完按提示关闭 PosterBoard 生效"
-        case .direct:
-            return "自动选择：走免注销直刷——隧道事务写入后只重启 PosterBoard，不注销"
-        case .airlift:
-            return "自动选择：走注销直刷——隧道写入后注销生效"
         case .backup:
             return "自动选择：走恢复刷——其他方式都用不了才走这条：拉取设备备份，只换壁纸再写回，刷完重启生效"
         }
@@ -1440,10 +1283,6 @@ enum DriftJudge {
             return "已手动选择本机直刷：在 App 内直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
         case .zeroDay:
             return "已手动选择 Hotd0g直刷：在 App 内借沙盒越权直接写进商店容器，不用配对、不用隧道；刷完按提示关闭 PosterBoard 生效"
-        case .direct:
-            return "已手动选择免注销直刷：隧道事务写入后只重启 PosterBoard，不注销"
-        case .airlift:
-            return "已手动选择注销直刷：隧道写入后注销生效"
         case .backup:
             return "暂不可用"
         }
@@ -1581,12 +1420,14 @@ enum DriftJudge {
                            notice: "\(pick.label)现在不可用：\(p.why(channel))。")
         }
 
-        // 自动选择把内核直刷也算进去 (Grace, 2026-11-15): on its own
-        // band it asks the least of the user — no pairing, no tunnel,
-        // no signing gate — and that band (iOS 17 / 18) never overlaps
-        // the local channel's, so it is judged before the channel
-        // order. It is a candidate whenever the system and model
-        // compatibility premise is satisfied.
+        // 自动选择的顺序 (Grace, 2026-12-15): 本机直刷 → Hotd0g直刷 → 内核直刷
+        // → 恢复刷. 内核直刷不再排在最前：它只在 iOS 17 / 18 有戏，而那两代上
+        // Hotd0g 同样在范围内，所以内核退成 17/18 的兜底——Hotd0g 用不了时才轮到它。
+        if let channel = firstAvailable(p) {
+            return judged(channel, autoReason(channel))
+        }
+
+        // 17/18 兜底：内核直刷只到 18.7.1，且要求机型在偏移表里。
         let kernelPremise = KernelDirectPremise.evaluate(version: p.appVersion)
         if kernelPremise.ready {
             return DriftModeJudgement(
@@ -1598,10 +1439,6 @@ enum DriftJudge {
                 expectedEffect: "写完提示：打开应用切换器，上滑关闭 PosterBoard，系统重新拉起后生效",
                 useKernel: true,
                 restoreReason: p.restoreWhy)
-        }
-
-        if let channel = firstAvailable(p) {
-            return judged(channel, autoReason(channel))
         }
         // Restore joins auto, last (Grace, 2026-11-23): it is the
         // heaviest route — pull the backup, write back, reboot — so

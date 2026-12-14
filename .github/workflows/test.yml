@@ -6,12 +6,8 @@ on:
   # no simulator-hosted test can ever run for this app. What GitHub can
   # verify is that the app plus the whole test bundle compile and link
   # against the real device SDK — the same SDK the release build uses.
-  # Runs on every push to the prerelease branch and on manual dispatch
-  # (dispatch becomes available once this file also exists on the
-  # default branch, a GitHub rule). Publishes nothing.
-  push:
-    branches:
-      - prerelease
+  # Manual dispatch only (Grace, 2026-12-12: no automatic runs, and the
+  # assistant does not dispatch it unless she asks). Publishes nothing.
   workflow_dispatch:
 
 permissions:

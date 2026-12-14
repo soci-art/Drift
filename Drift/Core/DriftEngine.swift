@@ -12,12 +12,12 @@ import Minimuxer
 ///   the MBErrorDomain 211 that failed otherwise-clean wallpaper runs).
 ///   There is no backup/restore code behind this facade at all; the
 ///   restore mode is refused as unavailable (`DriftRestoreGate`).
-/// * **Kept, behaviour-identical**: the three wallpaper transports and
+/// * **Kept, behaviour-identical**: the on-device wallpaper transports and
 ///   their pre-flight checks, moved here from the old engine — the
-///   in-process route (a thin call into the frozen `PosterBoardLocal`),
-///   the direct transaction (`PosterBoardDirect`) and the AirLift
-///   injection (`PosterBoardAirlift`) — plus the logging / cancellation /
-///   progress facades the session and the views already use.
+///   in-process route (a thin call into the frozen `PosterBoardLocal`) and
+///   the hotd0g route over the same writer — plus the logging /
+///   cancellation / progress facades the session and the views already use.
+
 /// * **Simplified, on purpose**: the old `prepareRun()` also ran the
 ///   hot-load tweak-policy gate and the backup-encryption preflight.
 ///   Both protected the restore path only; the tunnel transports never
@@ -332,46 +332,6 @@ final class DriftEngine {
                 + "escape, so no pairing, no tunnel, no kernel chain and no App Group were needed.")
             return
 
-        case .direct, .airlift:
-            // The tunnel transports need the core up (the old prepareRun's
-            // readiness third). The backup-only thirds of prepareRun — the
-            // hot-load policy gate and the encryption preflight — do not
-            // apply: these routes never take or restore a backup.
-            let minimuxer = Minimuxer.shared()
-            guard await testReady(minimuxer) else {
-                throw DriftError("核心还没就绪。请确保 Wi-Fi 可用，并打开 LocalDevVPN 连上隧道，然后选择配对文件。")
-            }
-            // Everything after this byte offset is this run's Rust output.
-            markRustLog()
-            if mode == .direct {
-                log("PosterBoard: \(selection.describe) — direct over the pairing tunnel, no backup")
-                try checkDirectCanApply(selection: selection, templates: [],
-                                        deviceVersion: modeVersion,
-                                        buildVersion: modeIdentity.buildVersion)
-                let outcome = try await applyPosterBoardOverDirect(selection: selection,
-                                                                   templates: [],
-                                                                   deviceVersion: modeVersion,
-                                                                   buildVersion: modeIdentity.buildVersion)
-                lastVerification = outcome.verification
-                lastPosterBoardEffect = outcome.effect
-            } else {
-                try checkAirliftCanApply(posterBoard: selection, templates: [],
-                                         deviceVersion: modeVersion,
-                                         buildVersion: modeIdentity.buildVersion)
-                log("PosterBoard: \(selection.describe) — over AirLift, no backup")
-                let verification = try await applyPosterBoardOverAirlift(selection: selection,
-                                                                         templates: [],
-                                                                         deviceVersion: modeVersion,
-                                                                         buildVersion: modeIdentity.buildVersion)
-                lastVerification = verification
-                lastPosterBoardEffect = PosterBoardEffect(
-                    kind: .respring,
-                    headline: "刷入完成，设备将注销生效",
-                    detail: "描述符已经写入设备商店；注销后 PosterBoard 会重新读取商店。")
-            }
-            log("Apply succeeded: the wallpapers are in PosterBoard's container.")
-            return
-
         case .backup:
             // The restore route (feedback #30): the session funnel
             // refuses this mode while the gate is closed, and this is
@@ -471,79 +431,8 @@ final class DriftEngine {
 
     // MARK: - Route checks and appliers (moved from the old engine, unchanged)
 
-    /// Refuse a selection the 免注销直刷 channel cannot carry.
-    ///
-    /// Same limits as 注销直刷: the transaction installs descriptor folders,
-    /// so a reset, a video stage, a container template or any non-wallpaper
-    /// payload cannot travel it. Unlike AirLift it also has its own closed
-    /// version range (17.0–27.1, plus 27.2 beta 1/2), checked here rather than
-    /// in the judge so a manual pick cannot bypass it.
-    private func checkDirectCanApply(selection: PosterBoardSelection,
-                                     templates: [TemplateFile],
-                                     deviceVersion: String,
-                                     buildVersion: String) throws {
-        if templates.contains(where: \.isContainer) {
-            throw DriftError("免注销直刷只安装模板描述文件。所选模板还带有容器文件，"
-                + "这部分暂不可用。")
-        }
-        if selection.fullReset || !selection.resetModes.isEmpty {
-            throw DriftError("免注销直刷无法重置 PosterBoard 库——它只会添加壁纸。")
-        }
-        if selection.tendies.contains(where: \.isUnsafeContainer) {
-            throw DriftError("暂不可用")
-        }
-        let reason = PosterBoardDirect.unavailableReason(deviceVersion: deviceVersion,
-                                                         buildVersion: buildVersion)
-        guard reason.isEmpty else { throw DriftError(reason) }
-        guard FileManager.default.fileExists(atPath: AppPaths.pairingFile.path) else {
-            throw DriftError("免注销直刷需要一份配对记录，但还没有保存任何一份。"
-                + "请先在首页导入一份。")
-        }
-    }
 
-    /// Run the direct PosterBoard transaction, reporting through the run log.
-    private func applyPosterBoardOverDirect(selection: PosterBoardSelection,
-                                            templates: [TemplateFile] = [],
-                                            deviceVersion: String,
-                                            buildVersion: String) async throws -> PosterBoardDirectOutcome {
-        let structureVersion = try PosterBoard.verifiedTunnelStructureVersion(
-            deviceVersion: deviceVersion,
-            buildVersion: buildVersion,
-            log: { AppLog.write($0) })
-        return try await PosterBoardDirect.apply(
-            selection: selection,
-            templates: templates,
-            structureVersion: structureVersion,
-            deviceVersion: deviceVersion,
-            buildVersion: buildVersion,
-            pairingPath: AppPaths.pairingFile.path,
-            log: { AppLog.write($0) },
-            progress: { overall in self.logProgress("posterboard direct", overall) }
-        )
-    }
 
-    /// Refuse a selection the AirLift path cannot carry, before anything is opened.
-    ///
-    /// A reset is a store operation and the video stage's frames are computed for
-    /// the restore, so neither can travel a container write. Saying so up front is
-    /// the alternative to accepting the selection and quietly dropping half of it.
-    private func checkAirliftCanApply(posterBoard: PosterBoardSelection,
-                                     templates: [TemplateFile] = [], deviceVersion: String, buildVersion: String = "") throws {
-        if templates.contains(where: \.isContainer) {
-            throw DriftError("注销直刷只安装模板描述文件。所选模板"
-                + "还带有容器文件，这部分暂不可用。")
-        }
-        if posterBoard.fullReset || !posterBoard.resetModes.isEmpty {
-            throw DriftError("注销直刷无法重置 PosterBoard 库——它只会添加"
-                + "壁纸。")
-        }
-        let reason = Airlift.unsupportedReason(deviceVersion: deviceVersion, buildVersion: buildVersion)
-        guard reason.isEmpty else { throw DriftError(reason) }
-        guard FileManager.default.fileExists(atPath: AppPaths.pairingFile.path) else {
-            throw DriftError("注销直刷需要一份配对记录，但还没有保存任何一份。"
-                + "请先在首页导入一份。")
-        }
-    }
 
     /// Refuse a selection the in-process route cannot carry.
     ///
@@ -609,25 +498,6 @@ final class DriftEngine {
         }
     }
 
-    /// Run the AirLift PosterBoard injection, reporting through the run log.
-    private func applyPosterBoardOverAirlift(selection: PosterBoardSelection,
-                                             templates: [TemplateFile] = [],
-                                             deviceVersion: String,
-                                             buildVersion: String) async throws -> PosterStoreVerification {
-        let structureVersion = try PosterBoard.verifiedTunnelStructureVersion(
-            deviceVersion: deviceVersion,
-            buildVersion: buildVersion,
-            log: { AppLog.write($0) })
-        return try await PosterBoardAirlift.apply(
-            selection: selection,
-            templates: templates,
-            structureVersion: structureVersion,
-            deviceVersion: deviceVersion,
-            pairingPath: AppPaths.pairingFile.path,
-            log: { AppLog.write($0) },
-            progress: { overall in self.logProgress("posterboard airlift", overall) }
-        )
-    }
 }
 
 // MARK: - Residual media store reclamation

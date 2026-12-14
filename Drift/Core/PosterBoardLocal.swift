@@ -42,24 +42,14 @@ import Darwin
 /// PosterBoard it re-reads the store and the wallpaper appears. It never
 /// borrows the tunnel to restart PosterBoard and never resprings.
 enum PosterBoardEffectKind: String, Sendable {
-    /// PosterBoard was restarted over the tunnel; the wallpaper is visible now.
-    case noRespring
-    /// The wallpaper is written but not visible yet. The completion prompt
-    /// carries a manual respring button.
-    case manualRespring
     /// The local channel wrote the wallpaper; the user closes PosterBoard from
     /// the app switcher to make the system re-read the store.
     case closePosterBoard
-    /// The write was followed by a respring (注销直刷).
-    case respring
 
     /// The short text the apply history stores and the settings list shows.
     var historyLabel: String {
         switch self {
-        case .noRespring: return "免注销"
-        case .manualRespring: return "写入后手动注销"
         case .closePosterBoard: return "写入后关闭 PosterBoard"
-        case .respring: return "注销"
         }
     }
 }
@@ -70,9 +60,6 @@ struct PosterBoardEffect: Equatable, Sendable {
     let headline: String
     /// Why, in the user's terms.
     let detail: String
-
-    /// Whether the completion prompt should offer the manual respring button.
-    var needsManualRespring: Bool { kind == .manualRespring }
 
     /// The short text the apply history stores and the settings list shows.
     var historyLabel: String { kind.historyLabel }
@@ -679,7 +666,7 @@ enum PosterBoardLocal {
     // MARK: - Layout
 
     /// The store's real numeric generation directories, newest first.
-    private static func generationDirectories(in root: String) -> [Int] {
+    static func generationDirectories(in root: String) -> [Int] {
         (try? FileManager.default.contentsOfDirectory(atPath: root))?
             .compactMap { Int($0) }
             .filter { $0 > 0 }
@@ -853,8 +840,13 @@ enum PosterBoardLocal {
     /// the applications root: on a real 27.2 device the kernel refuses it with
     /// -6, and the old order let that refusal kill the run before pathleak was
     /// reached (feedback #77–81).
-    private static func openContainer(escape: any StoreEscape,
-                                      log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
+    /// Open the container for a tool pass (诊断 / 修复 / 清理 / 对账).
+    ///
+    /// Not private: the management page's store tools keep the returned handle
+    /// alive while they work — the sandbox extension is what lets plain POSIX
+    /// and SQLite see the files on 26/27 — and release it when they are done.
+    static func openContainer(escape: any StoreEscape,
+                              log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
         try coordinatedContainer(purpose: .formal, escape: escape, log: log)
     }
 

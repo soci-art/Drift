@@ -222,7 +222,12 @@ jobs:
           RELEASE_TAG: nightly
         run: |
           set -euo pipefail
-          ASSET="build/Drift-unsigned.ipa"
+          # The published asset carries the version (Grace, 2026-11-20:
+          # nightly and alpha assets are Drift-<version>-unsigned.ipa
+          # from the next version on; the fixed nightly tag and the
+          # "Nightly" title do not change). The app's update check finds
+          # it through its any-.ipa fallback.
+          ASSET="build/Drift-${VERSION}-unsigned.ipa"
           cp build/Drift.ipa "$ASSET"
 
           NOTES="$(git tag -l "$TAG" --format='%(contents)' | sed -e 's/[[:space:]]*$//' || true)"
@@ -331,4 +336,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add project.yml
           git commit -m "版本号回写 ${{ steps.version.outputs.version }} 构建 ${{ steps.version.outputs.build }}"
-          git push origin HEAD:refs/heads/main || echo "::warning::project.yml write-back push failed; the release itself is already published."
+          git push origin HEAD:refs/heads/prerelease || echo "::warning::project.yml write-back push failed; the release itself is already published."

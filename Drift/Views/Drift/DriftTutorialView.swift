@@ -80,8 +80,6 @@ struct DriftTutorialView: View {
 /// card when the route opened on the formal line (Grace,
 /// 2026-11-22); before that the sealed route was taught nowhere.
 enum TutorialChannel: CaseIterable, Identifiable {
-    case noRespring
-    case respring
     case local
     case zeroDay
     case kernel
@@ -94,8 +92,6 @@ enum TutorialChannel: CaseIterable, Identifiable {
     /// duplicated here so this file stays display-only.
     var title: String {
         switch self {
-        case .noRespring: return "免注销直刷"
-        case .respring: return "注销直刷"
         case .local: return "本机直刷"
         case .zeroDay: return "Hotd0g直刷"
         case .kernel: return "内核直刷"
@@ -105,8 +101,6 @@ enum TutorialChannel: CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .noRespring: return "隧道写入 · 刷完即生效，无需注销"
-        case .respring: return "隧道写入 · 注销后生效"
         case .local: return "本机写入，免配对、免隧道"
         case .zeroDay: return "本机逃逸写入 · 免配对、免隧道、不需要 App Group"
         case .kernel: return "内核写入，免配对、免隧道"
@@ -116,8 +110,6 @@ enum TutorialChannel: CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .noRespring: return "bolt.fill"
-        case .respring: return "arrow.clockwise"
         case .local: return "iphone"
         case .zeroDay: return "ant.fill"
         case .kernel: return "cpu"
@@ -127,8 +119,6 @@ enum TutorialChannel: CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .noRespring: return .blue
-        case .respring: return .purple
         case .local: return .green
         case .zeroDay: return .teal
         case .kernel: return .orange
@@ -136,10 +126,10 @@ enum TutorialChannel: CaseIterable, Identifiable {
         }
     }
 
-    /// The restore route rides the same pairing + tunnel as the
-    /// two tunnel channels (its connection conditions are the trio,
-    /// Grace, 2026-11-17), so it shares their prepare cards.
-    var isTunnel: Bool { self == .noRespring || self == .respring || self == .restore }
+    /// The restore route rides the pairing + tunnel (its connection
+    /// conditions are the trio, Grace, 2026-11-17), so it gets the
+    /// prepare cards.
+    var isTunnel: Bool { self == .restore }
 }
 
 /// Where one channel stands for this phone right now, in the tutorial's

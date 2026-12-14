@@ -15,7 +15,6 @@ struct DriftSettingsView: View {
     @State private var importingPairing = false
     /// Bumped when a hotd0g probe finishes, so the 运行时探测 row re-renders.
     @State private var zeroDayProbeRevision = 0
-    @State private var showGuide = false
     @State private var confirmResetPairing = false
     @State private var history: [ApplyHistory.Record] = ApplyHistory.load()
     /// #315: the merged history rows, rebuilt only when the page
@@ -104,9 +103,6 @@ struct DriftSettingsView: View {
                 } onCancel: {
                     importingPairing = false
                 }
-            }
-            .sheet(isPresented: $showGuide) {
-                FirstRunView(onClose: { showGuide = false })
             }
             .sheet(isPresented: $showAnnouncement) {
                 AppAnnouncementView(manualEntry: true) { showAnnouncement = false }
@@ -235,12 +231,9 @@ struct DriftSettingsView: View {
 
     // MARK: - About entry
 
-    /// The About page's entry (Grace, 2026-11-13, #295/#297 merged):
-    /// pinned at the very top of Settings, above even the announcement
-    /// row. The author, the GitHub links, the QQ group card, the
-    /// reward code and the tunnel-core credit all live on that page
-    /// now — the small About section that used to sit at the bottom
-    /// of this list is gone, its contents moved there.
+    /// The About page's entry, pinned at the very top of Settings
+    /// (Grace, 2026-12-14: the welcome page carries the same content,
+    /// and this entry stays too).
     private var aboutEntrySection: some View {
         Section {
             NavigationLink {
@@ -248,10 +241,6 @@ struct DriftSettingsView: View {
             } label: {
                 Label("关于此 App", systemImage: "info.circle")
             }
-            // The 实验性功能 page that sat here (#329) was deleted
-            // whole (Grace, 2026-11-22): once 内核直刷 and 恢复刷
-            // graduated and their switches went, the page held only
-            // two explanation cards under an "experimental" name.
         }
     }
 
@@ -270,8 +259,8 @@ struct DriftSettingsView: View {
     // MARK: - Connection
 
     private var connectionSection: some View {
-        Section("隧道通道（免注销直刷 / 注销直刷）") {
-            Text("配对文件与隧道是走两条隧道通道要先备齐的；走本机直刷不需要它们。想走隧道通道时，再在这里配好。")
+        Section("配对与隧道（恢复刷）") {
+            Text("配对文件与隧道是恢复刷要先备齐的；走本机直刷不需要它们。想用恢复刷时，再在这里配好。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Label("配对文件", systemImage: "link")
@@ -304,11 +293,6 @@ struct DriftSettingsView: View {
                      : "未检测到隧道")
                     .foregroundStyle(.secondary)
             }
-            Button {
-                showGuide = true
-            } label: {
-                Label("重新打开设置向导", systemImage: "wand.and.stars")
-            }
             // Collection #239 (Grace, 2026-11-12): no tutorial entry in
             // Settings — the tutorial lives on the Home page only (#230).
         }
@@ -325,15 +309,13 @@ struct DriftSettingsView: View {
     /// identity read, so when neither in-process channel is ready the
     /// block stays on the local rows and says the rest is judged on Home.
     private enum MethodStatusChannel {
-        case local, zeroDay, kernel, direct, airlift, restore
+        case local, zeroDay, kernel, restore
 
         var title: String {
             switch self {
             case .local: return "本机直刷"
             case .zeroDay: return "Hotd0g直刷"
             case .kernel: return "内核直刷"
-            case .direct: return "免注销直刷"
-            case .airlift: return "注销直刷"
             case .restore: return "恢复刷"
             }
         }
@@ -344,8 +326,6 @@ struct DriftSettingsView: View {
         case .local: return .local
         case .zeroDay: return .zeroDay
         case .kernel: return .kernel
-        case .noRespring: return .direct
-        case .respring: return .airlift
         case .restore: return .restore
         case .auto:
             // Same order the judge walks: the kernel band first (it asks the
@@ -388,12 +368,10 @@ struct DriftSettingsView: View {
             case .local: localStatusRows
             case .zeroDay: zeroDayStatusRows
             case .kernel: kernelStatusRows
-            case .direct: tunnelStatusRows(direct: true)
-            case .airlift: tunnelStatusRows(direct: false)
             case .restore: restoreStatusRows
             }
             if autoFallsThrough {
-                Text("自动选择在本机和内核都不满足时，还会依次看免注销直刷、注销直刷和恢复刷，具体走哪条以首页的判断为准。")
+                Text("自动选择在本机和内核都不满足时，还会看恢复刷，具体走哪条以首页的判断为准。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -536,32 +514,6 @@ struct DriftSettingsView: View {
                 .foregroundStyle(.secondary)
         }
         Text("内核直刷只支持 iOS 17.0–17.7.x 与 18.0–18.7.1，机型要在支持表内；不用配对、不用隧道，对签名没要求。")
-            .font(.caption).foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder
-    private func tunnelStatusRows(direct: Bool) -> some View {
-        HStack {
-            Label("生效方式", systemImage: "hand.tap")
-            Spacer()
-            Text(direct ? "只重启 PosterBoard，不注销" : "注销后生效")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            Label("配对文件", systemImage: "link")
-            Spacer()
-            Text(session.paired ? "已导入" : "未导入")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            Label("隧道状态", systemImage: "antenna.radiowaves.left.and.right")
-            Spacer()
-            Text(tunnelMonitor.status == .ready ? "隧道已连通"
-                 : tunnelMonitor.status == .interfaceUp ? "接口已就绪，等待对端回应"
-                 : "未检测到隧道")
-                .foregroundStyle(.secondary)
-        }
-        Text("能不能用还要看设备系统版本与构建号，刷入时首页会按设备实际版本判断；配对与隧道在上方就能配好。")
             .font(.caption).foregroundStyle(.secondary)
     }
 

@@ -95,7 +95,7 @@ enum PairingRecord {
     /// Whether the record is a RemotePairing one, i.e. carries the three keys
     /// the tunnel refresh needs. A lockdown-era record has `UDID` and no
     /// `identifier`, and minimuxer can still use it for some things, but
-    /// `PosterRefresh` cannot open its RSD tunnel with it.
+    /// the tunnel cannot open its RSD session with it.
     ///
     /// Used only to decide whether the *automatic* refresh after an in-process
     /// write is worth attempting; it never gates importing or the tunnel routes
