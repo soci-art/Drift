@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Drift's root: the welcome page on every cold launch, then the
-/// four-tab shell. Also the front door for files sent into the app — a
+/// Drift's root: the four-tab shell, with the welcome card presented
+/// once over it after install. Also the front door for files sent into the app — a
 /// pairing record or a `.tendies` pack arriving through Files' "Open in"
 /// or a share sheet lands here (the document types are declared in the
 /// app's Info.plist) and is routed to import.
@@ -17,19 +17,14 @@ struct DriftRootView: View {
     @State private var launchFlowDone = false
     @State private var permissionPassDone = false
     @State private var showAnnouncement = false
-    @State private var welcomeDone = false
+    @State private var showWelcome = false
+    /// The welcome card shows once after install (Grace, 2026-12-14).
+    /// Installs that finished the old setup guide count as shown.
+    @AppStorage("WelcomeShown") private var welcomeShown = false
+    @AppStorage("FirstRunCompleted") private var guideCompleted = false
 
     var body: some View {
-        Group {
-            if welcomeDone {
-                DriftShell()
-            } else {
-                WelcomeView {
-                    welcomeDone = true
-                    runLaunchFlow()
-                }
-            }
-        }
+        DriftShell()
         .environmentObject(session)
         .environmentObject(identityMonitor)
         .task {
@@ -39,7 +34,7 @@ struct DriftRootView: View {
             // logging is on when the tunnel core starts.
             DriftLaunchTasks.runAfterFirstFrame()
             // Item 3: spend the cold-location bill now, while the user is
-            // on the welcome page or importing packs. The method is a no-op
+            // importing packs. The method is a no-op
             // when the in-process route is unavailable; a cached path is
             // verified rather than assumed to be valid.
             PosterBoardLocal.startPrewarmIfNeeded()
@@ -53,6 +48,18 @@ struct DriftRootView: View {
             // 2026-11-30): the build stays covered until this
             // confirms it is the latest on its own line.
             await updateGate.evaluate()
+            presentWelcomeOrAnnouncement()
+        }
+        .sheet(isPresented: $showWelcome, onDismiss: {
+            welcomeShown = true
+            runLaunchFlow()
+        }) {
+            WelcomeView { showWelcome = false }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .onChange(of: updateGate.state) { _, state in
+            if state == .open { presentWelcomeOrAnnouncement() }
         }
         .sheet(isPresented: $showAnnouncement, onDismiss: { AppAnnouncement.markSeen() }) {
             AppAnnouncementView { showAnnouncement = false }
@@ -228,6 +235,7 @@ struct DriftRootView: View {
         .onChange(of: updateGate.state) { _, state in
             if state == .lockedUpdateAvailable || state == .lockedCheckFailed {
                 showAnnouncement = false
+                showWelcome = false
             }
         }
         // Keep the screen awake while a run cover is up (Grace,
@@ -261,6 +269,18 @@ struct DriftRootView: View {
         Task {
             await AppPermissions.requestUndecidedOnce()
             await AppUpdateChecker.shared.autoCheck()
+        }
+    }
+
+    /// Cold-launch order (Grace, 2026-12-14): forced-update lock
+    /// first; once it clears, the welcome card (first install only);
+    /// after it is dismissed downward, the update announcement.
+    private func presentWelcomeOrAnnouncement() {
+        guard !updateGate.coversApp, !showWelcome else { return }
+        if !welcomeShown && !guideCompleted {
+            showWelcome = true
+        } else {
+            runLaunchFlow()
         }
     }
 

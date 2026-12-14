@@ -2,9 +2,10 @@ import Photos
 import SwiftUI
 import UIKit
 
-/// The welcome page (Grace, 2026-12-14): what a cold launch shows once the
-/// forced-update lock has cleared, replacing the old four-slide setup
-/// guide wholesale. The hero and the bold name stay from the guide's
+/// The welcome card (Grace, 2026-12-14): presented once after install,
+/// as a sheet over the home page once the forced-update lock has
+/// cleared — drag it down or tap「开始使用」and it dismisses downward,
+/// replacing the old four-slide setup guide wholesale. The hero and the bold name stay from the guide's
 /// first slide; everything under the name is the About content that used
 /// to live behind Settings'「关于此 App」row — author, QQ group, reward
 /// code, credit — with「开始使用」pinned to the bottom. Tapping it hands
