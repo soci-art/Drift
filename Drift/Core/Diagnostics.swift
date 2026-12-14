@@ -47,7 +47,7 @@ enum Diagnostics {
         // string comparison, the probe is the only evidence the chain is still
         // there on this build.
         let zeroDayRange = ZeroDayEscape.isSupportedOnThisDevice
-            ? "在范围内（官方 \(ZeroDayEscape.floorVersion)–\(ZeroDayEscape.ceilingVersion)）"
+            ? "在范围内（iOS \(ZeroDayEscape.floorVersion) 起，不设上限）"
             : "不在范围内"
         let zeroDayProbe = ZeroDayEscape.lastReport.map { report in
             report.ok ? report.summary : "\(report.summary) — \(report.detail)"

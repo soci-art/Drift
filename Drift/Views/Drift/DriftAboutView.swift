@@ -66,9 +66,9 @@ struct DriftAboutView: View {
         let version: String
         let local: Bool
         var localNoCert: Bool = false
-        /// The Hotd0g直刷 column (Grace, 2026-12-12): the public
-        /// hotd0g covers iOS 17.0 – 27.3 RC, so every row ticks except
-        /// the last, past the RC.
+        /// The Hotd0g直刷 column (Grace, 2026-12-12; range 2026-12-15):
+        /// Hotd0g has only a floor (iOS 17.0) and no ceiling — it still
+        /// worked on iOS 27.3 正式版 — so every row from 17.0 up ticks.
         var hotd0g: Bool = true
         var kernel: Bool = false
         /// The restore column (Grace, 2026-11-22): the route opened
@@ -121,9 +121,9 @@ struct DriftAboutView: View {
         TableRow(version: "iOS 27.2.1 正式版", local: true, restore: true),
         TableRow(version: "iOS 27.3 beta 1", local: true, restore: true),
         TableRow(version: "iOS 27.3 beta 2 – RC", local: false, restore: true),
-        // Past the 27.3 RC the hotd0g is expected patched; only the
-        // restore route remains (Grace, 2026-12-12).
-        TableRow(version: "iOS 27.3 RC 以上", local: false, hotd0g: false, restore: true),
+        // 27.3 正式版 (2026-12-15): the patch is not out yet — Hotd0g still
+        // works, and it has no upper bound, so the column stays ticked here.
+        TableRow(version: "iOS 27.3 正式版", local: false, restore: true),
     ]
 
     /// Column widths are sized for the narrowest supported phones
