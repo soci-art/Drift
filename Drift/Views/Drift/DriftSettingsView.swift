@@ -534,8 +534,6 @@ struct DriftSettingsView: View {
     }
 
     @ViewBuilder
-
-    @ViewBuilder
     private var restoreStatusRows: some View {
         HStack {
             Label("系统版本", systemImage: "iphone")

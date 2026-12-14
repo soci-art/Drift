@@ -91,8 +91,6 @@ enum Airlift {
     }
 
 
-
-
     /// Resolve an app's Data Application Container by bundle id.
     ///
     /// This is the lookup Wallet and PosterBoard both need, and the reason it is
@@ -113,36 +111,6 @@ enum Airlift {
         }
     }
 
-
-
-
-
-    /// Unpack a `.passthm` card-art archive locally — no device involved.
-    ///
-    /// A `.passthm` is what Passbook itself calls a card theme: a zip of scaled
-    /// artwork for one card. Unpacking it on this side rather than on the device
-    /// is what lets the Wallet page preview a card before anything is written.
-    @discardableResult
-
-
-    private struct PosterStoreListReply: Decodable {
-        let items: [PosterStoreItem]
-    }
-
-    private struct PosterStoreGenerationsReply: Decodable {
-        let generations: [Int]
-    }
-
-
-
-    /// Remove descriptors from the device store by id
-    /// (`al_poster_store_delete`). The Rust side moves them out through an
-    /// AirTraffic/Books sync into a quarantined copy under the container's
-    /// Media directory and re-audits their absence on a fresh connection.
-    /// Returns the per-target status JSON. No 2.0.0 surface calls this yet —
-    /// it is the store-management primitive an enumeration-based reset will
-    /// be built on.
-    @discardableResult
 
     // MARK: - Plumbing
 
