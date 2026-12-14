@@ -10,7 +10,7 @@ import UIKit
 /// Collection #270 (Grace, 2026-11-13) cut the page down to the sealed
 /// restore row and the version table — nothing else is left below the
 /// table. (The reward code that once ended the page lives on the
-/// About page now; see AboutAppView.)
+/// welcome page now; see WelcomeView.)
 struct DriftAboutView: View {
     var body: some View {
         NavigationStack {
@@ -23,10 +23,9 @@ struct DriftAboutView: View {
                         // eight fact rows that used to follow the table
                         // are gone — the page ends with the table.
                         // The reward code that #271 put below it moved
-                        // to the About page (AboutAppView) with the
-                        // #295/#297 merge, and the AirCard-iOS/MIT
-                        // attribution lives there and in the repo-root
-                        // NOTICE.
+                        // to the welcome page (WelcomeView), and the
+                        // AirCard-iOS/MIT attribution lives there and
+                        // in the repo-root NOTICE.
                     }
                     .padding(16)
                     .driftPageWidth()
@@ -65,8 +64,6 @@ struct DriftAboutView: View {
 
     private struct TableRow {
         let version: String
-        let noRespring: Bool
-        let respring: Bool
         let local: Bool
         var localNoCert: Bool = false
         /// The Hotd0g直刷 column (Grace, 2026-12-12): the public
@@ -96,9 +93,9 @@ struct DriftAboutView: View {
         // ends inside 17.7.x) and the post-gate 18 row reads
         // 「18.7.2 起」, with a footnote under the table saying
         // outright that the kernel method is closed there.
-        TableRow(version: "iOS 17.0 – 17.7.x", noRespring: false, respring: false, local: false, kernel: true),
-        TableRow(version: "iOS 18.0 – 18.7.1", noRespring: true, respring: true, local: false, kernel: true),
-        TableRow(version: "iOS 18.7.2 起", noRespring: true, respring: true, local: false, kernel: false),
+        TableRow(version: "iOS 17.0 – 17.7.x", local: false, kernel: true),
+        TableRow(version: "iOS 18.0 – 18.7.1", local: false, kernel: true),
+        TableRow(version: "iOS 18.7.2 起", local: false, kernel: false),
         // 26 splits at 26.6.1 (Grace, 2026-11-17): bad_query below —
         // the only rows with a localNoCert tick — worse_query above.
         // Table rigor pass (Grace, 2026-11-24): the rows must match
@@ -113,20 +110,20 @@ struct DriftAboutView: View {
         // session layer because on 26.7.3 the write lands but the
         // system never enrolls the wallpaper (field-verified
         // 2026-11-24; see DriftSession's 26.7.3 closure).
-        TableRow(version: "iOS 26.0 – 26.1 正式版", noRespring: false, respring: false, local: true, localNoCert: true),
-        TableRow(version: "iOS 26.2 – 26.6.1 正式版", noRespring: true, respring: true, local: true, localNoCert: true),
-        TableRow(version: "iOS 26.7 – 26.7.2 正式版", noRespring: true, respring: true, local: true),
-        TableRow(version: "iOS 26.7.3 起", noRespring: false, respring: false, local: false),
-        TableRow(version: "iOS 27.0 – 27.1 正式版", noRespring: true, respring: true, local: true, restore: true),
-        TableRow(version: "iOS 27.2 beta 1 / beta 2", noRespring: true, respring: true, local: true, restore: true),
-        TableRow(version: "iOS 27.2 beta 3 起", noRespring: false, respring: false, local: true, restore: true),
-        TableRow(version: "iOS 27.2.0 正式版", noRespring: false, respring: false, local: true, restore: true),
-        TableRow(version: "iOS 27.2.1 正式版", noRespring: false, respring: false, local: true, restore: true),
-        TableRow(version: "iOS 27.3 beta 1", noRespring: false, respring: false, local: true, restore: true),
-        TableRow(version: "iOS 27.3 beta 2 – RC", noRespring: false, respring: false, local: false, restore: true),
+        TableRow(version: "iOS 26.0 – 26.1 正式版", local: true, localNoCert: true),
+        TableRow(version: "iOS 26.2 – 26.6.1 正式版", local: true, localNoCert: true),
+        TableRow(version: "iOS 26.7 – 26.7.2 正式版", local: true),
+        TableRow(version: "iOS 26.7.3 起", local: false),
+        TableRow(version: "iOS 27.0 – 27.1 正式版", local: true, restore: true),
+        TableRow(version: "iOS 27.2 beta 1 / beta 2", local: true, restore: true),
+        TableRow(version: "iOS 27.2 beta 3 起", local: true, restore: true),
+        TableRow(version: "iOS 27.2.0 正式版", local: true, restore: true),
+        TableRow(version: "iOS 27.2.1 正式版", local: true, restore: true),
+        TableRow(version: "iOS 27.3 beta 1", local: true, restore: true),
+        TableRow(version: "iOS 27.3 beta 2 – RC", local: false, restore: true),
         // Past the 27.3 RC the hotd0g is expected patched; only the
         // restore route remains (Grace, 2026-12-12).
-        TableRow(version: "iOS 27.3 RC 以上", noRespring: false, respring: false, local: false, hotd0g: false, restore: true),
+        TableRow(version: "iOS 27.3 RC 以上", local: false, hotd0g: false, restore: true),
     ]
 
     /// Column widths are sized for the narrowest supported phones
@@ -143,28 +140,26 @@ struct DriftAboutView: View {
         // on the same line (Grace, 2026-12-13: headers looked ragged).
         HStack(alignment: .top, spacing: 2) {
             Text("系统版本").frame(maxWidth: .infinity, alignment: .leading)
-            Text("免注销直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Text("注销直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             // #333 (Grace, 2026-11-14): the local column must say up
             // front that it needs a certificate, not only in the
             // footnote under the table.
             VStack(spacing: 0) {
                 Text("本机直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.orange)
-            }.frame(width: 35)
+            }.frame(width: 44)
             VStack(spacing: 0) {
                 Text("本机直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("无需证书").font(.caption2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.green)
-            }.frame(width: 35)
+            }.frame(width: 44)
             VStack(spacing: 0) {
                 Text("Hotd0g直刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
-            }.frame(width: 44)
-            Text("内核直刷").frame(width: 35).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }.frame(width: 52)
+            Text("内核直刷").frame(width: 44).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
                 Text("恢复刷").lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Text("实验").font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(.orange)
-            }.frame(width: 35)
+            }.frame(width: 44)
         }
         // caption2, and every name wraps instead of truncating
         // (Grace, 2026-12-12: 本机…/Hotd… ellipses at caption size
@@ -180,13 +175,11 @@ struct DriftAboutView: View {
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            mark(row.noRespring).frame(width: 35)
-            mark(row.respring).frame(width: 35)
-            mark(row.local).frame(width: 35)
-            mark(row.localNoCert).frame(width: 35)
-            mark(row.hotd0g).frame(width: 44)
-            mark(row.kernel).frame(width: 35)
-            mark(row.restore).frame(width: 35)
+            mark(row.local).frame(width: 44)
+            mark(row.localNoCert).frame(width: 44)
+            mark(row.hotd0g).frame(width: 52)
+            mark(row.kernel).frame(width: 44)
+            mark(row.restore).frame(width: 44)
         }
     }
 

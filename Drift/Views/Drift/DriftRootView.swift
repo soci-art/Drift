@@ -2,14 +2,13 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Drift's root: the first-run guide until setup is complete, then the
-/// four-tab shell. Also the front door for files sent into the app — a
+/// Drift's root: the four-tab shell, with the welcome card presented
+/// once over it after install. Also the front door for files sent into the app — a
 /// pairing record or a `.tendies` pack arriving through Files' "Open in"
 /// or a share sheet lands here (the document types are declared in the
 /// app's Info.plist) and is routed to import.
 struct DriftRootView: View {
     @StateObject private var session = DriftSession.shared
-    @StateObject private var firstRun = FirstRunSettings.shared
     @StateObject private var updateGate = UpdateGate.shared
     @StateObject private var identityMonitor = DeviceIdentityMonitor.shared
     @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
@@ -18,15 +17,14 @@ struct DriftRootView: View {
     @State private var launchFlowDone = false
     @State private var permissionPassDone = false
     @State private var showAnnouncement = false
+    @State private var showWelcome = false
+    /// The welcome card shows once after install (Grace, 2026-12-14).
+    /// Installs that finished the old setup guide count as shown.
+    @AppStorage("WelcomeShown") private var welcomeShown = false
+    @AppStorage("FirstRunCompleted") private var guideCompleted = false
 
     var body: some View {
-        Group {
-            if firstRun.isComplete {
-                DriftShell()
-            } else {
-                FirstRunView()
-            }
-        }
+        DriftShell()
         .environmentObject(session)
         .environmentObject(identityMonitor)
         .task {
@@ -36,7 +34,7 @@ struct DriftRootView: View {
             // logging is on when the tunnel core starts.
             DriftLaunchTasks.runAfterFirstFrame()
             // Item 3: spend the cold-location bill now, while the user is
-            // reading the guide or importing packs. The method is a no-op
+            // importing packs. The method is a no-op
             // when the in-process route is unavailable; a cached path is
             // verified rather than assumed to be valid.
             PosterBoardLocal.startPrewarmIfNeeded()
@@ -46,16 +44,22 @@ struct DriftRootView: View {
             drainShareInbox()
             startLiveDetection()
             runPermissionPass()
-            runLaunchFlow()
             // The forced-update gate's launch pass (Grace,
             // 2026-11-30): the build stays covered until this
             // confirms it is the latest on its own line.
             await updateGate.evaluate()
+            presentWelcomeOrAnnouncement()
         }
-        .onChange(of: firstRun.isComplete) { _, complete in
-            // The guide just finished: the same launch flow runs now —
-            // permissions, update check, announcement.
-            if complete { runLaunchFlow() }
+        .sheet(isPresented: $showWelcome, onDismiss: {
+            welcomeShown = true
+            runLaunchFlow()
+        }) {
+            WelcomeView { showWelcome = false }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .onChange(of: updateGate.state) { _, state in
+            if state == .open { presentWelcomeOrAnnouncement() }
         }
         .sheet(isPresented: $showAnnouncement, onDismiss: { AppAnnouncement.markSeen() }) {
             AppAnnouncementView { showAnnouncement = false }
@@ -231,6 +235,7 @@ struct DriftRootView: View {
         .onChange(of: updateGate.state) { _, state in
             if state == .lockedUpdateAvailable || state == .lockedCheckFailed {
                 showAnnouncement = false
+                showWelcome = false
             }
         }
         // Keep the screen awake while a run cover is up (Grace,
@@ -255,13 +260,9 @@ struct DriftRootView: View {
         session.startPairingWatch()
     }
 
-    /// The permission pass (#181) runs at first launch whether or
-    /// not the guide is finished — #190 (Grace, 2026-11-11): asking
-    /// only after the guide meant the pairing step inside the guide
-    /// could never post its PIN notification, because notification
-    /// permission had not been asked yet. The silent update check
-    /// rides along: its real network request is also what asks for
-    /// wireless-data permission.
+    /// The permission pass (#181) runs at first launch. The silent
+    /// update check rides along: its real network request is also what
+    /// asks for wireless-data permission.
     private func runPermissionPass() {
         guard !permissionPassDone else { return }
         permissionPassDone = true
@@ -271,11 +272,23 @@ struct DriftRootView: View {
         }
     }
 
-    /// The announcement half of the launch flow (#178): only inside
-    /// the shell — after the guide for new installs, on the first
-    /// launch after updating for everyone else.
+    /// Cold-launch order (Grace, 2026-12-14): forced-update lock
+    /// first; once it clears, the welcome card (first install only);
+    /// after it is dismissed downward, the update announcement.
+    private func presentWelcomeOrAnnouncement() {
+        guard !updateGate.coversApp, !showWelcome else { return }
+        if !welcomeShown && !guideCompleted {
+            showWelcome = true
+        } else {
+            runLaunchFlow()
+        }
+    }
+
+    /// The announcement half of the launch flow (#178): after the
+    /// welcome page's「开始使用」(Grace, 2026-12-14), on the first
+    /// launch after updating.
     private func runLaunchFlow() {
-        guard firstRun.isComplete, !launchFlowDone else { return }
+        guard !launchFlowDone else { return }
         launchFlowDone = true
         guard AppAnnouncement.shouldShow else {
             // #264: the cached notes match what the user has seen, but

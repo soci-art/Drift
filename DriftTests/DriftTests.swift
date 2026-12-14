@@ -100,8 +100,6 @@ final class DriftTests: XCTestCase {
     func testOnDeviceFlags() {
         XCTAssertTrue(PosterBoardApplyMode.zeroDay.isOnDevice)
         XCTAssertTrue(PosterBoardApplyMode.worseQuery.isOnDevice)
-        XCTAssertFalse(PosterBoardApplyMode.direct.isOnDevice)
-        XCTAssertFalse(PosterBoardApplyMode.airlift.isOnDevice)
         XCTAssertFalse(PosterBoardApplyMode.backup.isOnDevice)
     }
 
