@@ -62,10 +62,9 @@ final class DriftSession: ObservableObject {
     @Published var coverShowsProgress = false
 
     enum CoverKind {
-        case restartingPosterBoard, respringing, repairing
+        case respringing, repairing
         var title: String {
             switch self {
-            case .restartingPosterBoard: return "正在重启 PosterBoard"
             case .respringing: return "正在注销"
             case .repairing: return "正在修复"
             }
@@ -442,15 +441,6 @@ final class DriftSession: ObservableObject {
     /// Restart PosterBoard under its cover (#201): the bar sits on the
     /// first of the two phases (kill → relaunch) while the attempt is
     /// in flight and completes when the result lands.
-    func restartPosterBoardUnderCover() async -> (confirmed: Bool, status: PosterRefresh.Status) {
-        cover = .restartingPosterBoard
-        coverProgress = 0.5
-        defer { cover = nil; coverProgress = nil }
-        let result = await PosterRefresh.attempt(pairingPath: AppPaths.pairingFile.path)
-        coverProgress = 1
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        return result
-    }
 
     /// Trigger the respring under a cover (#212, post-delete tunnel
     /// activations only). The respring itself ends the UI moments
@@ -509,7 +499,6 @@ final class DriftSession: ObservableObject {
             if !receipts.isEmpty {
                 let states = await PosterBoardManagement.reconcile(
                     receipts,
-                    tunnelReady: TunnelMonitor.shared.status == .ready,
                     log: { DriftEngine.shared.log($0) })
                 let dup = Set(receipts.filter { states[$0.id] == .inStore }.map(\.pack))
                 if let first = selection.tendies.first(where: { dup.contains($0.name) }) {
@@ -1138,72 +1127,6 @@ enum DriftJudge {
         }
     }
 
-    /// The session layer's segment closures on the tunnel channels,
-    /// returned as the reason they are closed (nil = this segment does
-    /// not close them). `premises` folds the result into its tunnel
-    /// verdict; the management page consults the same function so it
-    /// skips its tunnel read on exactly the segments closed here,
-    /// instead of attempting the read and falling back every time
-    /// (Grace, 2026-12-01).
-    static func tunnelSegmentClosure(version: String, build: String) -> String? {
-        if let order = PosterBoard.compareVersion(version, "18"), order < 0 {
-            // #314 (Grace, 2026-11-13): the tunnel floor is iOS 18.0
-            // now, judged here at the session layer (the channels'
-            // own gates are not this layer's to move). The whole 17
-            // band is out: on iOS 17.0 正式版 the device refuses the
-            // container lookup itself — two user logs, all five
-            // lookup shapes disconnected by the device, and even a
-            // build-number query comes back GetProhibited — and no
-            // 17.1–17.7 device has ever produced a successful flash.
-            // Upstream AirCard's floor is 18.0 as well. The app still
-            // installs on 17.0 (its own floor stays) for the sake of
-            // the future on-device routes aimed at that band.
-            return "设备系统是 iOS 17 这一代，隧道用不了。"
-        }
-        if let lo = PosterBoard.compareVersion(version, "26.0"), lo >= 0,
-           let hi = PosterBoard.compareVersion(version, "26.2"), hi < 0 {
-            // #331 (Grace, 2026-11-14): the coverage table is the
-            // rulebook for which band opens which channel, and its
-            // 26.0–26.1 row is local-only — the tunnel window opens
-            // at 26.2. The channels' own gates would pass this band
-            // (their floors sit lower), so the closure lives here at
-            // the session layer, beside #314's 17-band closure, rather
-            // than inside either channel.
-            return "设备系统是 iOS 26.0–26.1 正式版，隧道在这两版不开，请用本机直刷。"
-        }
-        if let lo = PosterBoard.compareVersion(version, "26.7.3"), lo >= 0,
-           let hi = PosterBoard.compareVersion(version, "27.0"), hi < 0 {
-            // 26.7.3+ tunnel closure (Grace, 2026-11-24): on iOS
-            // 26.7.3 the tunnels still write the descriptor into
-            // the PosterBoard store and the write verifies on disk,
-            // but the system never enrolls it — field-verified on
-            // an iPhone 17 Pro (iOS 26.7.3 正式版, build 23H131):
-            // 18 attempts across 4 packs, both tunnel channels,
-            // after a full reboot and after full resprings, and
-            // the store census never moved (Collections stayed at
-            // 4, every post-write check 在册 0/1). No comparable
-            // tool claims past 26.7.2 either. The channels' own
-            // gates pass this band, so — like the 26.0–26.1
-            // closure above — the closure lives here at the
-            // session layer: past 26.7.2 the whole 26 band is
-            // closed to the tunnels until a route is proven.
-            return "设备系统是 iOS 26.7.3 起，系统不收录隧道写进去的壁纸、刷了也不生效，隧道管理用不了。"
-        }
-        if build.isEmpty,
-           PosterBoard.compareVersion(version, "27.2") == 0 {
-            // #294 (Grace, 2026-11-13): the build number only decides
-            // anything on 27.2 itself — both tunnel channels key their
-            // build lists to exactly that version and pass every other
-            // version on the version alone. The pre-check used to demand
-            // a build number for ALL versions, so a 17.0 device whose
-            // tunnel read came back without one (lockdownd refuses the
-            // key for some devices) had both tunnels condemned before
-            // their own gates ever ran. 27.2 stays fail-closed: its own
-            // gates reject an empty build on their own.
-            return "还没有读到设备构建号（27.2 的可用范围按构建号判断）"
-        }
-        return nil
-    }
 
     private static func premises(identity: DeviceIdentity, tunnelReady: Bool) -> Premises {
         // The local channel judges the app's *own* system, always. Its device
@@ -1235,9 +1158,6 @@ enum DriftJudge {
             tunnelMissing = "隧道未连通（打开 LocalDevVPN 并连上 Wi-Fi）"
         } else if identity.version.isEmpty {
             tunnelMissing = "还没有读到设备系统版本"
-        } else if let closure = tunnelSegmentClosure(version: identity.version,
-                                                     build: identity.buildVersion) {
-            tunnelMissing = closure
         }
 
         // Restore (opened on the formal line, Grace, 2026-11-22):

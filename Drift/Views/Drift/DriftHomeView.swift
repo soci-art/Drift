@@ -397,7 +397,7 @@ struct DriftHomeView: View {
             DriftFlowLayout { tunnelPills }
             if !session.paired {
                 Button { importingPairing = true } label: {
-                    Label("导入配对文件（恢复刷 / 壁纸管理才需要）", systemImage: "link.badge.plus")
+                    Label("导入配对文件（恢复刷才需要）", systemImage: "link.badge.plus")
                 }
                 .driftGlassButton()
             }

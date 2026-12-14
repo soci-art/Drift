@@ -9,7 +9,6 @@ import SwiftUI
 struct PosterBoardManagerView: View {
     @EnvironmentObject private var session: DriftSession
     @EnvironmentObject private var identityMonitor: DeviceIdentityMonitor
-    @ObservedObject private var tunnelMonitor = TunnelMonitor.shared
 
     @State private var entries: [PosterBoardManagement.ManagedEntry] = []
     /// The receipt journal, for the #307 pack-name chip and the
@@ -41,14 +40,7 @@ struct PosterBoardManagerView: View {
     @State private var kernelBatch = false
     @State private var activationMessage = ""
 
-    /// How a deletion is made to take effect, keyed to how the wallpaper was
-    /// flashed (Grace, #161): local → end PosterBoard; old tunnel
-    /// receipts → restart PosterBoard or respring, by their channel.
     private var identity: DeviceIdentity { identityMonitor.current }
-
-    private var tunnelReady: Bool {
-        session.paired && tunnelMonitor.status == .ready && !identity.version.isEmpty
-    }
 
     private var localAvailable: Bool {
         WorseQueryEscape.isAvailable(
@@ -79,7 +71,6 @@ struct PosterBoardManagerView: View {
     }
 
     private var routeLabel: String {
-        if tunnelReady { return "隧道" }
         if localAvailable { return "本机" }
         // Hotd0g is its own route, so it gets its own name: on a device where it
         // is the only one (27.3, no pairing) the chip used to say 本机, naming a
@@ -260,16 +251,6 @@ struct PosterBoardManagerView: View {
                         : "请打开锁定屏幕壁纸选择器来刷新 PosterBoard；如果删掉的壁纸还在，请在应用切换器里上滑结束 PosterBoard 后再看。",
                     offersRefresh: false)
             }
-        case .restartPosterBoard:
-            Task {
-                let result = await session.restartPosterBoardUnderCover()
-                notice = ManagerNotice(
-                    title: result.confirmed ? "已重启 PosterBoard" : "没重启成",
-                    message: result.status.explanation + (result.confirmed
-                        ? "。删掉的壁纸已经生效移除。"
-                        : "。可以连上隧道再试，或改用注销。"),
-                    offersRefresh: false)
-            }
         case .respring:
             let triggered = session.respringUnderCover()
             notice = ManagerNotice(
@@ -357,10 +338,7 @@ struct PosterBoardManagerView: View {
         }
         loading = true
         defer { loading = false }
-        let result = await PosterBoardManagement.loadManagedEntries(
-            tunnelReady: tunnelReady,
-            identityVersion: identity.version,
-            identityBuildVersion: identity.buildVersion) { line in
+        let result = await PosterBoardManagement.loadManagedEntries { line in
             DriftEngine.shared.log(line)
         }
         entries = result.entries
@@ -449,7 +427,7 @@ struct PosterBoardManagerView: View {
                     // rerouted. This is the flow that used to hang
                     // off Settings' records; it lives here now.
                     let outcome = try await PosterBoardManagement.delete(
-                        receipt, tunnelReady: tunnelReady) { line in
+                        receipt) { line in
                         DriftEngine.shared.log(line)
                     }
                     if outcome.channel == .kernel {
@@ -458,8 +436,7 @@ struct PosterBoardManagerView: View {
                     messages.append(outcome.message)
                 } else {
                     let outcome = try await PosterBoardManagement.deleteManagedEntry(
-                        entry, tunnelReady: tunnelReady,
-                        identityVersion: identity.version) { line in
+                        entry) { line in
                         DriftEngine.shared.log(line)
                     }
                     if outcome.channelLabel == "内核" {
@@ -507,10 +484,6 @@ struct PosterBoardManagerView: View {
                     activationKind = PosterBoardManagement.onDeviceEscape() != nil
                         ? .endPosterBoard : .respring
                 }
-            } else if channels.contains(.airlift) {
-                activationKind = .respring
-            } else if channels.contains(.direct) {
-                activationKind = .restartPosterBoard
             } else {
                 activationKind = .endPosterBoard
             }
@@ -527,18 +500,16 @@ struct PosterBoardManagerView: View {
 /// How a finished deletion takes effect, and the one tap that does it
 /// (#161). Shared by the management page and Settings' record deletion.
 enum ActivationKind {
-    case endPosterBoard, restartPosterBoard, respring
+    case endPosterBoard, respring
     var needText: String {
         switch self {
         case .endPosterBoard: return "要让删除生效，请打开 PosterBoard，再从应用切换器把它上滑关掉。"
-        case .restartPosterBoard: return "要让删除生效，需要重启 PosterBoard。"
         case .respring: return "要让删除生效，需要注销一次。"
         }
     }
     var actionTitle: String {
         switch self {
         case .endPosterBoard: return "打开 PosterBoard"
-        case .restartPosterBoard: return "重启 PosterBoard"
         case .respring: return "立即注销"
         }
     }

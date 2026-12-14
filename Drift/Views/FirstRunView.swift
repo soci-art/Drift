@@ -253,7 +253,7 @@ struct FirstRunView: View {
         {
             VStack(alignment: .leading, spacing: 12) {
                 if localReady {
-                    NativeNote("本机直刷可用（iOS \(WorseQueryEscape.processVersion)，进程带着可用的访问权限）：直接点「完成设置」就能刷，下面的隧道与配对只是恢复刷和壁纸管理才需要。")
+                    NativeNote("本机直刷可用（iOS \(WorseQueryEscape.processVersion)，进程带着可用的访问权限）：直接点「完成设置」就能刷，下面的隧道与配对只是恢复刷才需要。")
                 }
                 stepCard(number: 1, title: "隧道", done: tunnel.isReady,
                          working: tunnel == .peerUnreachable, status: tunnel.shortText,
@@ -263,7 +263,7 @@ struct FirstRunView: View {
                          status: pairingReady ? "配对记录已就位" : "尚无配对记录",
                          destination: 2)
                 NativeNote(localReady
-                    ? "第 1、2 步可选：只有想用恢复刷或壁纸管理时才需要；本机直刷不用配对，也不用隧道。"
+                    ? "第 1、2 步可选：只有想用恢复刷时才需要；本机直刷不用配对，也不用隧道。"
                     : "第 2 步可以在电脑上用 iLoader 配对——生成配对文件后传到这台 iPhone 上导入。")
                 NativeNote("隧道状态实时检测：打开 App 之后再连上隧道，这一页会自动变绿，不用重开 App。")
             }

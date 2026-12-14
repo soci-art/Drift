@@ -270,8 +270,8 @@ struct DriftSettingsView: View {
     // MARK: - Connection
 
     private var connectionSection: some View {
-        Section("配对与隧道（恢复刷 / 壁纸管理）") {
-            Text("配对文件与隧道是恢复刷和壁纸管理要先备齐的；走本机直刷不需要它们。想用恢复刷时，再在这里配好。")
+        Section("配对与隧道（恢复刷）") {
+            Text("配对文件与隧道是恢复刷要先备齐的；走本机直刷不需要它们。想用恢复刷时，再在这里配好。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Label("配对文件", systemImage: "link")

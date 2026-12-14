@@ -2,13 +2,12 @@ import Foundation
 
 /// Which channel wrote a descriptor. The raw values are the fixed method
 /// names, so a receipt reads the same in the list as the home card.
-/// `direct` / `airlift` are the two tunnel channels removed on 2026-12-14:
-/// the cases stay so receipts those channels wrote still decode, list and
-/// delete over the tunnel from the management page.
+/// The two tunnel channels removed on 2026-12-14 wrote receipts under their
+/// own names; those rows decode as `.local` (see `init(from:)`) so the
+/// journal survives and the descriptors list and delete through the
+/// on-device escapes like any other.
 enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendable {
     case local = "本机直刷"
-    case direct = "免注销直刷"
-    case airlift = "注销直刷"
     /// #334 (Grace, 2026-11-15): kernel writes join the journal too,
     /// so the management page can list and delete them like the
     /// other channels'. On-device like 本机直刷, NOT a tunnel.
@@ -24,8 +23,6 @@ enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendabl
     /// management page would lose every receipt, old and new.
     case zeroDay = "Hotd0g直刷"
 
-    var isTunnel: Bool { self == .direct || self == .airlift }
-
     /// The name this case carried before the rename.
     ///
     /// Built from two pieces on purpose: the rename is a find-and-replace of the
@@ -33,12 +30,21 @@ enum PosterBoardReceiptChannel: String, Codable, CaseIterable, Hashable, Sendabl
     /// would silently delete the only path that reads builds 1–9's rows.
     static let legacyZeroDayRawValue = "0day" + "直刷"
 
+    /// Names the removed tunnel channels wrote into the journal, assembled
+    /// from pieces for the same reason as above.
+    static let legacyTunnelRawValues: Set<String> = ["免注销" + "直刷", "注销" + "直刷"]
+
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         if let value = PosterBoardReceiptChannel(rawValue: raw) {
             self = value
         } else if raw == PosterBoardReceiptChannel.legacyZeroDayRawValue {
             self = .zeroDay
+        } else if PosterBoardReceiptChannel.legacyTunnelRawValues.contains(raw) {
+            // Receipts the removed tunnel channels wrote. The descriptor
+            // sits in the same store the on-device escapes open, so it
+            // reconciles and deletes as a local receipt.
+            self = .local
         } else {
             throw DecodingError.dataCorrupted(.init(
                 codingPath: decoder.codingPath,

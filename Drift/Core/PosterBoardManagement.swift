@@ -60,8 +60,8 @@ final class DeletionLog: @unchecked Sendable {
 
 /// What one management deletion established.
 struct PosterBoardDeletionOutcome {
-    /// True only when the deletion was verified: the local directory is gone,
-    /// or the tunnel's fresh commit audit says the descriptor is absent.
+    /// True only when the deletion was verified: the directory is gone
+    /// from the store.
     let confirmed: Bool
     let message: String
     let channel: PosterBoardReceiptChannel
@@ -73,18 +73,6 @@ struct PosterBoardDeletionOutcome {
 /// listed or deleted. System wallpapers and wallpapers other tools wrote are
 /// not ours to manage.
 enum PosterBoardManagement {
-    /// The Rust store primitives audit and delete only these two providers.
-    /// Everything else is refused under the FFI, so the UI must say so rather
-    /// than offer a button that cannot work.
-    static let tunnelSupportedProviders: Set<String> = [
-        "com.apple.WallpaperKit.CollectionsPoster",
-        "com.apple.Posters.CollectionsPosterApp",
-    ]
-
-    static func tunnelSupports(_ extensionID: String) -> Bool {
-        tunnelSupportedProviders.contains(extensionID)
-    }
-
     /// The container path in a receipt's absolute parent directory.
     static func containerPath(from parent: String) -> String? {
         let marker = "/Library/Application Support/\(PosterBoard.storeDirectoryName)/"
@@ -159,11 +147,9 @@ enum PosterBoardManagement {
         }
     }
 
-    /// Compare every receipt with the store in its own channel. Local receipts
-    /// are checked on disk; tunnel receipts by enumerating the device store
-    /// when the tunnel premises are present.
+    /// Compare every receipt with the store in its own channel, on disk
+    /// through whichever escape can open it.
     static func reconcile(_ receipts: [PosterBoardLocalReceipt],
-                          tunnelReady: Bool,
                           log: @escaping @Sendable (String) -> Void) async -> [String: PosterBoardReconcileState] {
         var states: [String: PosterBoardReconcileState] = [:]
         // Both on-device channels share the store and the receipt journal, so
@@ -171,7 +157,6 @@ enum PosterBoardManagement {
         let local = receipts.filter {
             $0.resolvedChannel == .local || $0.resolvedChannel == .zeroDay
         }
-        let tunnel = receipts.filter { $0.resolvedChannel.isTunnel }
 
         let kernel = receipts.filter { $0.resolvedChannel == .kernel }
         if !kernel.isEmpty {
@@ -222,83 +207,11 @@ enum PosterBoardManagement {
             }
         }
 
-        guard !tunnel.isEmpty else { return states }
-        guard tunnelReady else {
-            for receipt in tunnel {
-                states[receipt.id] = .unknown("需要配对文件、LocalDevVPN 和已连接的设备，隧道就绪后才能核对。")
-            }
-            return states
-        }
-
-        var groups: [String: [Int: [PosterBoardLocalReceipt]]] = [:]
-        for receipt in tunnel {
-            guard tunnelSupports(receipt.extensionID) else {
-                states[receipt.id] = .unsupported(
-                    "隧道管理目前只覆盖合集类壁纸；这条 \(receipt.channelLabel) 回执的 \(receipt.extensionID) 描述符暂不支持核对或删除。")
-                continue
-            }
-            guard receipt.generation > 0,
-                  let container = containerPath(from: receipt.parent) else {
-                states[receipt.id] = .unknown("回执里缺少结构版本或容器路径，无法核对。")
-                continue
-            }
-            var containerGroups = groups[container] ?? [:]
-            var generationReceipts = containerGroups[receipt.generation] ?? []
-            generationReceipts.append(receipt)
-            containerGroups[receipt.generation] = generationReceipts
-            groups[container] = containerGroups
-        }
-
-        // Read the root once per container; never ask store_list for a
-        // generation absent from that root listing.
-        for (container, generationGroups) in groups {
-            let availableGenerations: Set<Int>
-            do {
-                availableGenerations = Set(try await Airlift.posterStoreGenerations(
-                    pairingPath: AppPaths.pairingFile.path,
-                    containerPath: container))
-                log("管理页对账：商店根目录结构版本 \(availableGenerations.sorted())。")
-            } catch {
-                for group in generationGroups.values {
-                    for receipt in group {
-                        states[receipt.id] = .unknown("商店根目录枚举失败：\(error.localizedDescription)")
-                    }
-                }
-                continue
-            }
-
-            for generation in generationGroups.keys.sorted() {
-                guard let group = generationGroups[generation] else { continue }
-                guard availableGenerations.contains(generation) else {
-                    for receipt in group { states[receipt.id] = .absent }
-                    log("管理页对账：结构版本 \(generation) 不在商店根目录中，跳过细问。")
-                    continue
-                }
-                do {
-                    let items = try await Airlift.posterStoreList(
-                        pairingPath: AppPaths.pairingFile.path,
-                        containerPath: container,
-                        structureVersion: generation)
-                    let present = Set(items.map { "\($0.extension)/\($0.uuid)" })
-                    for receipt in group {
-                        states[receipt.id] = present.contains(
-                            "\(receipt.extensionID)/\(receipt.folderName)") ? .inStore : .absent
-                    }
-                    log("管理页对账：结构版本 \(generation) 枚举到 \(items.count) 个描述符。")
-                } catch {
-                    for receipt in group {
-                        states[receipt.id] = .unknown("商店枚举失败：\(error.localizedDescription)")
-                    }
-                }
-            }
-        }
         return states
     }
 
-    /// Delete one receipt's descriptor through the channel that wrote it.
-    /// Never falls back to another channel.
+    /// Delete one receipt's descriptor through its own channel's escape.
     static func delete(_ receipt: PosterBoardLocalReceipt,
-                       tunnelReady: Bool,
                        log: @escaping @Sendable (String) -> Void) async throws -> PosterBoardDeletionOutcome {
         // #308: the lines this deletion emits become its record's
         // log slice, like a flash run's.
@@ -362,54 +275,6 @@ enum PosterBoardManagement {
                 message: "已删除并在本机核验：\(receipt.pack) 的描述符已不在商店里。打开应用切换器，向上轻扫关闭 PosterBoard 后生效。",
                 channel: .local)
 
-        case .direct, .airlift:
-            guard tunnelSupports(receipt.extensionID) else {
-                throw DriftError("隧道管理目前只覆盖合集类壁纸；这条 \(receipt.channelLabel) 回执的 \(receipt.extensionID) 描述符暂不支持删除。")
-            }
-            guard tunnelReady else {
-                throw DriftError("隧道没有就绪：需要配对文件、LocalDevVPN，并且能读到设备。隧道条目的删除不能改走本机通道。")
-            }
-            guard receipt.generation > 0,
-                  let container = containerPath(from: receipt.parent) else {
-                throw DriftError("回执里缺少结构版本或容器路径，无法定位这个描述符。")
-            }
-            log("管理页删除：\(receipt.channelLabel) · \(receipt.extensionID)/\(receipt.folderName)")
-            let json = try await Airlift.posterStoreDelete(
-                pairingPath: AppPaths.pairingFile.path,
-                containerPath: container,
-                structureVersion: receipt.generation,
-                descriptorIDs: ["\(receipt.extensionID)/\(receipt.folderName)"])
-            guard let data = json.data(using: .utf8),
-                  let reply = try? JSONDecoder().decode(StoreDeleteReply.self, from: data) else {
-                record(receipt, success: false,
-                       verification: "删除返回无法解析",
-                       logSlice: collected.text)
-                throw DriftError("商店删除的返回无法解析，没有确认删除。")
-            }
-            guard let item = reply.results.first(where: { $0.uuid == receipt.folderName }),
-                  item.ok else {
-                record(receipt, success: false,
-                       verification: "商店没有确认删除：\(reply.failed) 项失败",
-                       logSlice: collected.text)
-                throw DriftError("商店没有确认删除这个描述符（可能已不在册，请重新核对）。")
-            }
-            if reply.commitAudit {
-                PosterBoardLocalReceipts.forget(id: receipt.id)
-                record(receipt, success: true,
-                       verification: "隧道删除后复核：描述符已不在册",
-                       logSlice: collected.text)
-                return PosterBoardDeletionOutcome(
-                    confirmed: true,
-                    message: "已删除并核验不在册：\(receipt.pack) 的描述符已从设备商店移除。可以点「刷新 PosterBoard」让它重新读取商店，或手动注销。",
-                    channel: receipt.resolvedChannel)
-            }
-            record(receipt, success: false,
-                   verification: "已删除、未确认：提交复核不可用，回执保留",
-                   logSlice: collected.text)
-            return PosterBoardDeletionOutcome(
-                confirmed: false,
-                message: "已删除、未确认：商店的提交复核没有完成，回执先保留，下次对账再确认。不要把它当成已确认删除。",
-                channel: receipt.resolvedChannel)
         }
     }
 
@@ -435,8 +300,8 @@ enum PosterBoardManagement {
         let packageName: String
         let generation: Int
         let containerPath: String
-        /// `configurations`（已安装）或 `descriptors`（画廊）。隧道/本机
-        /// 两条通道目前只列 descriptors，所以默认值就是它；内核通道会把
+        /// `configurations`（已安装）或 `descriptors`（画廊）。本机
+        /// 通道目前只列 descriptors，所以默认值就是它；内核通道会把
         /// 真实通道带上来，删除时按同一条通道删。
         var channel: String = "descriptors"
     }
@@ -637,48 +502,8 @@ enum PosterBoardManagement {
 
     /// and an optional reason when nothing could be enumerated.
     static func loadManagedEntries(
-        tunnelReady: Bool,
-        identityVersion: String,
-        identityBuildVersion: String,
         log: @escaping @Sendable (String) -> Void
     ) async -> (entries: [ManagedEntry], source: String, reason: String?) {
-        // The tunnel route failing must not dead-end the page when the
-        // local channel can read the same store (Grace, 2026-11-28: a
-        // user whose flashes all went through the local channel hit
-        // "隧道容器未读到" here merely because his tunnel was
-        // connected). A tunnel failure is logged with its reason and
-        // the local enumeration gets its turn; the kernel route below
-        // keeps its existing behaviour.
-        var tunnelFailure: String?
-        // The tunnel read is skipped outright on the segments the
-        // tunnel channels are closed on — the session layer's segment
-        // closures, or both channels' own gates refusing (an iOS
-        // 27.2.1 user hit the attempt failing and falling back three
-        // times in a row; Grace, 2026-12-01). Attempting it there can
-        // only fail, so the page goes straight to the local read and
-        // the skip is logged with its reason.
-        var tunnelSkipReason: String?
-        if let closure = DriftJudge.tunnelSegmentClosure(
-            version: identityVersion, build: identityBuildVersion) {
-            tunnelSkipReason = closure
-        } else if !Airlift.isSupported(
-                    deviceVersion: identityVersion, buildVersion: identityBuildVersion) {
-            tunnelSkipReason = "设备系统不在隧道管理的可用范围内（iOS 18.0–27.1 正式版及 27.2 beta 1 / 2）。"
-        }
-        let tunnelAvailable = tunnelReady && !identityVersion.isEmpty && tunnelSkipReason == nil
-        if tunnelReady && !identityVersion.isEmpty, let tunnelSkipReason {
-            log("[管理页] 隧道读取跳过：\(tunnelSkipReason)；直接走本机读取。")
-        }
-        if tunnelAvailable {
-            switch await tunnelManagedEntries(log: log) {
-            case .listed(let entries):
-                return (entries, "隧道", nil)
-            case .failed(let reason):
-                log("[管理页] 隧道读取失败：\(reason)；改走本机读取。")
-                tunnelFailure = reason
-            }
-        }
-
         let escapes = onDeviceEscapes()
         if !escapes.isEmpty {
             var failure: String?
@@ -727,98 +552,14 @@ enum PosterBoardManagement {
             return (entries, "内核", nil)
         }
 
-        if let tunnelFailure {
-            return ([], "隧道", tunnelFailure)
-        }
-        return ([], "", "需要配对文件、LocalDevVPN 和已连接的设备，或本机通道（本机直刷 / Hotd0g直刷）可用，才能列出商店里的壁纸。")
+        return ([], "", "需要本机通道（本机直刷 / Hotd0g直刷）或内核通道可用，才能列出商店里的壁纸。")
     }
 
-    /// The tunnel route's outcome for `loadManagedEntries`: the store
-    /// listed (possibly empty), or the reason it could not be read.
-    private enum TunnelListResult {
-        case listed([ManagedEntry])
-        case failed(String)
-    }
 
-    /// Enumerate the store over the tunnel. A failure comes back as a
-    /// reason, never a throw, so the caller can log it and fall
-    /// through to the next route instead of dead-ending the page.
-    private static func tunnelManagedEntries(
-        log: @escaping @Sendable (String) -> Void
-    ) async -> TunnelListResult {
-        // Step logs ([管理页隧道], Grace, 2026-12-01): a tunnel read
-        // that came back empty used to say only "未读到", with the
-        // failing step swallowed. Each step now logs what it asked
-        // and what came back, so the next log of this shape names
-        // the step that returned nothing.
-        var container = PosterBoardAirlift.cachedContainer
-        if container.isEmpty {
-            do {
-                container = try await PosterBoardAirlift.resolveContainer(
-                    pairingPath: AppPaths.pairingFile.path)
-                log("[管理页隧道] 容器现读到：\(container)")
-            } catch {
-                log("[管理页隧道] 容器读取失败：\(error.localizedDescription)")
-                container = ""
-            }
-        } else {
-            log("[管理页隧道] 容器用缓存：\(container)")
-        }
-        guard !container.isEmpty else {
-            return .failed("隧道容器未读到，无法列出商店。")
-        }
-        if !container.hasSuffix("/") { container += "/" }
-        let availableGenerations: Set<Int>
-        do {
-            availableGenerations = Set(try await Airlift.posterStoreGenerations(
-                pairingPath: AppPaths.pairingFile.path,
-                containerPath: container))
-        } catch {
-            log("[管理页隧道] 结构版本读取失败：\(error.localizedDescription)")
-            return .failed("隧道商店没读到：\(error.localizedDescription)")
-        }
-        guard !availableGenerations.isEmpty else {
-            log("隧道商店根目录为空，没有可管理的描述符。")
-            return .listed([])
-        }
-        log("隧道商店根目录：实际存在的结构版本 \(availableGenerations.sorted())。")
-
-        var entries: [ManagedEntry] = []
-        var seen = Set<String>()
-        for generation in [61, 62, 63, 60, 64] where availableGenerations.contains(generation) {
-            do {
-                let items = try await Airlift.posterStoreList(
-                    pairingPath: AppPaths.pairingFile.path,
-                    containerPath: container,
-                    structureVersion: generation)
-                for item in items where PosterBoard.managedProviders.contains(item.extension) {
-                    let key = "\(item.extension)/\(item.uuid)/\(generation)"
-                    if seen.contains(key) { continue }
-                    seen.insert(key)
-                    entries.append(ManagedEntry(
-                        id: key,
-                        provider: item.extension,
-                        uuid: item.uuid,
-                        name: (item.name?.isEmpty == false) ? (item.name ?? item.uuid) : (item.packageName?.isEmpty == false ? item.packageName! : String(item.uuid.prefix(8))),
-                        packageName: item.packageName ?? "",
-                        generation: generation,
-                        containerPath: container))
-                }
-                log("[管理页隧道] 结构版本 \(generation)：读到 \(items.count) 条。")
-            } catch {
-                log("[管理页隧道] 结构版本 \(generation) 的列表读取失败：\(error.localizedDescription)")
-                continue
-            }
-        }
-        log("[管理页隧道] 共列出 \(entries.count) 个描述符。")
-        return .listed(entries)
-    }
 
     /// Delete one managed entry through whichever route the premises allow.
     static func deleteManagedEntry(
         _ entry: ManagedEntry,
-        tunnelReady: Bool,
-        identityVersion: String,
         log: @escaping @Sendable (String) -> Void
     ) async throws -> (confirmed: Bool, message: String, channelLabel: String) {
         // #308: same log-slice treatment as the receipt path — the
@@ -827,51 +568,6 @@ enum PosterBoardManagement {
         // exporter declares that missing, as before.
         let collected = DeletionLog(forward: log)
         let log = collected.sink
-        let tunnelAvailable = tunnelReady && !identityVersion.isEmpty
-        let onDeviceList = onDeviceEscapes()
-
-        if tunnelAvailable {
-            let json = try await Airlift.posterStoreDelete(
-                pairingPath: AppPaths.pairingFile.path,
-                containerPath: entry.containerPath,
-                structureVersion: entry.generation,
-                descriptorIDs: ["\(entry.provider)/\(entry.uuid)"])
-            var commitAudit = false
-            var itemOK = false
-            if let data = json.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                commitAudit = obj["commitAudit"] as? Bool ?? false
-                if let results = obj["results"] as? [[String: Any]] {
-                    itemOK = results.contains { ($0["uuid"] as? String) == entry.uuid && ($0["ok"] as? Bool ?? false) }
-                }
-            }
-            let confirmed = itemOK && commitAudit
-            if confirmed {
-                ApplyHistory.record(mode: "删除壁纸 · \(entry.name)",
-                                    success: true,
-                                    ios: identityVersion,
-                                    channel: "隧道",
-                                    provider: entry.provider,
-                                    verification: "隧道删除后复核：描述符已不在册",
-                                    packName: entry.name,
-                                    logSliceText: collected.text)
-            } else {
-                ApplyHistory.record(mode: "删除壁纸 · \(entry.name)",
-                                    success: false,
-                                    error: "已删除、未确认",
-                                    ios: identityVersion,
-                                    channel: "隧道",
-                                    provider: entry.provider,
-                                    verification: "已删除、未确认：提交复核不可用",
-                                    packName: entry.name,
-                                    logSliceText: collected.text)
-            }
-            let message = confirmed
-                ? "已删除并核验不在册：\(entry.name) 的描述符已从设备商店移除。"
-                : "已删除、未确认：商店的提交复核没有完成，下次对账再确认。不要把它当成已确认删除。"
-            return (confirmed, message, "隧道")
-        }
-
         if !onDeviceList.isEmpty {
             var deleted = false
             var lastError: Error?
@@ -935,7 +631,7 @@ enum PosterBoardManagement {
             return (true, "已删除并核验不在册：\(entry.name) 的描述符已从商店移除。", "内核")
         }
 
-        throw DriftError("删不了：隧道、本机和内核三条路现在都走不通。")
+        throw DriftError("删不了：本机和内核两条路现在都走不通。")
     }
 
     /// Every management deletion lands in the apply history, with the pack,
@@ -948,11 +644,7 @@ enum PosterBoardManagement {
         // always a real value — the tunnel-read device version when there
         // is one, this device's own version otherwise. Never empty:
         // "未知系统" must be impossible, the log package depends on it.
-        let tunnelVersion = DeviceIdentityMonitor.shared.current.version
-        let ios = (receipt.resolvedChannel == .local || receipt.resolvedChannel == .zeroDay
-                   || receipt.resolvedChannel == .kernel)
-            ? WorseQueryEscape.processVersion
-            : (tunnelVersion.isEmpty ? WorseQueryEscape.processVersion : tunnelVersion)
+        let ios = WorseQueryEscape.processVersion
         // #308: the record names the pack file the wallpaper came
         // from, so its export bundle can carry the original pack
         // like a flash record's does (the exporter still declares
@@ -969,16 +661,4 @@ enum PosterBoardManagement {
                             logSliceText: logSlice)
     }
 
-    private struct StoreDeleteReply: Decodable {
-        let deleted: Int
-        let failed: Int
-        let commitAudit: Bool
-        let results: [StoreDeleteItem]
-
-        struct StoreDeleteItem: Decodable {
-            let `extension`: String
-            let uuid: String
-            let ok: Bool
-        }
-    }
 }

@@ -25,11 +25,11 @@ enum ApplyHistory {
         let model: String
         let ios: String
         let udid: String
-        /// How the wallpaper actually took effect ("免注销" / "写入后手动注销").
+        /// How the wallpaper actually took effect (e.g. "写入后关闭 PosterBoard").
         /// Optional so records written by 1.2.0 and earlier still decode.
         var effect: String? = nil
         /// The internal write channel a 2.0.0 run used ("本机通道" /
-        /// "隧道 · 免注销" / "隧道 · 注销生效"). Optional for old records.
+        /// the channel name). Optional for old records.
         var channel: String? = nil
         /// The provider folder(s) the run wrote into. Optional for old records.
         var provider: String? = nil
