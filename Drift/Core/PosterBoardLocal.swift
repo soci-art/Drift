@@ -666,7 +666,7 @@ enum PosterBoardLocal {
     // MARK: - Layout
 
     /// The store's real numeric generation directories, newest first.
-    private static func generationDirectories(in root: String) -> [Int] {
+    static func generationDirectories(in root: String) -> [Int] {
         (try? FileManager.default.contentsOfDirectory(atPath: root))?
             .compactMap { Int($0) }
             .filter { $0 > 0 }
@@ -840,8 +840,13 @@ enum PosterBoardLocal {
     /// the applications root: on a real 27.2 device the kernel refuses it with
     /// -6, and the old order let that refusal kill the run before pathleak was
     /// reached (feedback #77–81).
-    private static func openContainer(escape: any StoreEscape,
-                                      log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
+    /// Open the container for a tool pass (诊断 / 修复 / 清理 / 对账).
+    ///
+    /// Not private: the management page's store tools keep the returned handle
+    /// alive while they work — the sandbox extension is what lets plain POSIX
+    /// and SQLite see the files on 26/27 — and release it when they are done.
+    static func openContainer(escape: any StoreEscape,
+                              log: @escaping @Sendable (String) -> Void) throws -> (path: String, handle: Int64) {
         try coordinatedContainer(purpose: .formal, escape: escape, log: log)
     }
 

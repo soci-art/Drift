@@ -1420,12 +1420,14 @@ enum DriftJudge {
                            notice: "\(pick.label)现在不可用：\(p.why(channel))。")
         }
 
-        // 自动选择把内核直刷也算进去 (Grace, 2026-11-15): on its own
-        // band it asks the least of the user — no pairing, no tunnel,
-        // no signing gate — and that band (iOS 17 / 18) never overlaps
-        // the local channel's, so it is judged before the channel
-        // order. It is a candidate whenever the system and model
-        // compatibility premise is satisfied.
+        // 自动选择的顺序 (Grace, 2026-12-15): 本机直刷 → Hotd0g直刷 → 内核直刷
+        // → 恢复刷. 内核直刷不再排在最前：它只在 iOS 17 / 18 有戏，而那两代上
+        // Hotd0g 同样在范围内，所以内核退成 17/18 的兜底——Hotd0g 用不了时才轮到它。
+        if let channel = firstAvailable(p) {
+            return judged(channel, autoReason(channel))
+        }
+
+        // 17/18 兜底：内核直刷只到 18.7.1，且要求机型在偏移表里。
         let kernelPremise = KernelDirectPremise.evaluate(version: p.appVersion)
         if kernelPremise.ready {
             return DriftModeJudgement(
@@ -1437,10 +1439,6 @@ enum DriftJudge {
                 expectedEffect: "写完提示：打开应用切换器，上滑关闭 PosterBoard，系统重新拉起后生效",
                 useKernel: true,
                 restoreReason: p.restoreWhy)
-        }
-
-        if let channel = firstAvailable(p) {
-            return judged(channel, autoReason(channel))
         }
         // Restore joins auto, last (Grace, 2026-11-23): it is the
         // heaviest route — pull the backup, write back, reboot — so

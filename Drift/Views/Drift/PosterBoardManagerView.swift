@@ -146,7 +146,7 @@ struct PosterBoardManagerView: View {
                     Label(diagnosing ? "正在诊断…" : "诊断商店（只读）", systemImage: "stethoscope")
                 }
                 .disabled(diagnosing || loading)
-                if kernelAvailable {
+                if PosterBoardManagement.storeToolsAvailable {
                     Button {
                         Task { await runRepair(dryRun: true) }
                     } label: {

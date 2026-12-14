@@ -102,6 +102,69 @@ enum PosterBoardManagement {
         return (container, store, report.structureVersions)
     }
 
+    /// Whether the store tools (诊断 / 修复 / 清理 / 对账) have a way to reach
+    /// the shop on this device right now: the kernel route on 17/18, or one of
+    /// the on-device escapes on 26/27.
+    static var storeToolsAvailable: Bool {
+        KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready
+            || !onDeviceEscapes().isEmpty
+    }
+
+    /// Where the shop lives for a tool pass, plus the handle that keeps it open.
+    private struct LocatedStore {
+        let containerPath: String
+        let storePath: String
+        let structureVersions: [Int]
+        let release: () -> Void
+    }
+
+    /// Open the store for the read-only and repair tools.
+    ///
+    /// These tools were written when only the kernel route could see the
+    /// container. On 26/27 the same directory is reachable through the
+    /// on-device escapes: consume the extension, do exactly the same POSIX and
+    /// SQLite work, release it afterwards.
+    private static func locatedStore(
+        log: @escaping @Sendable (String) -> Void
+    ) async -> LocatedStore? {
+        if KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready,
+           let store = await kernelStore(log: log) {
+            return LocatedStore(containerPath: store.containerPath,
+                                storePath: store.storePath,
+                                structureVersions: store.structureVersions,
+                                release: {})
+        }
+        for escape in onDeviceEscapes() {
+            if let located = await openStoreWith(escape, log: log) { return located }
+        }
+        log("[管理页商店] 内核与本机通道都打不开商店容器")
+        return nil
+    }
+
+    private static func openStoreWith(
+        _ escape: any StoreEscape,
+        log: @escaping @Sendable (String) -> Void
+    ) async -> LocatedStore? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<LocatedStore?, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let opened = try PosterBoardLocal.openContainer(escape: escape, log: log)
+                    let storePath = opened.path + PosterBoard.storeRoot
+                    let generations = PosterBoardLocal.generationDirectories(in: storePath)
+                    log("[管理页商店] \(escape.channelName) 打开商店：\(storePath)，结构版本 \(generations.sorted(by: >))")
+                    continuation.resume(returning: LocatedStore(
+                        containerPath: opened.path,
+                        storePath: storePath,
+                        structureVersions: generations,
+                        release: { escape.release(opened.handle) }))
+                } catch {
+                    log("[管理页商店] \(escape.channelName) 打不开商店：\(error.localizedDescription)")
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
     /// The on-device escape this page should open the store with.
     ///
     /// 本机直刷 stays first while it is usable: it is the older route and the
@@ -349,10 +412,11 @@ enum PosterBoardManagement {
     static func diagnoseKernelStore(
         log: @escaping @Sendable (String) -> Void
     ) async -> (title: String, message: String) {
-        guard let store = await kernelStore(log: log) else {
+        guard let store = await locatedStore(log: log) else {
             return ("诊断没跑成",
-                    "内核探针没有通过，商店路径拿不到。具体原因看管理页日志里 [管理页内核] 开头的行。")
+                    "读不到商店：17/18 的内核探针没过，26/27 的本机通道也打不开容器。原因看管理页日志里 [管理页商店] 开头的行。")
         }
+        defer { store.release() }
         let generation = store.structureVersions.sorted(by: >).first ?? 61
         let dump = KernelDirectStoreDump.runDiagnostic(container: store.containerPath,
                                                        store: store.storePath,
@@ -400,11 +464,12 @@ enum PosterBoardManagement {
         dryRun: Bool,
         log: @escaping @Sendable (String) -> Void
     ) async -> KernelRepairOutcome {
-        guard let store = await kernelStore(log: log) else {
+        guard let store = await locatedStore(log: log) else {
             return KernelRepairOutcome(title: "修复没跑成",
-                                       message: "内核探针没有通过，商店路径拿不到。原因看日志里 [管理页内核] 开头的行。",
+                                       message: "读不到商店：17/18 的内核探针没过，26/27 的本机通道也打不开容器。原因看日志里 [管理页商店] 开头的行。",
                                        removed: 0)
         }
+        defer { store.release() }
         let generation = store.structureVersions.sorted(by: >).first ?? 61
         guard let report = KernelDirectStoreRepair.removeMalformedRegistrations(
             store: store.storePath,
@@ -436,7 +501,8 @@ enum PosterBoardManagement {
     static func kernelHealth(
         log: @escaping @Sendable (String) -> Void
     ) async -> String? {
-        guard let store = await kernelStore(log: log) else { return nil }
+        guard let store = await locatedStore(log: log) else { return nil }
+        defer { store.release() }
         let generation = store.structureVersions.sorted(by: >).first ?? 61
         guard let result = KernelDirectStoreInspection.reconcile(
             store: store.storePath,
@@ -465,11 +531,12 @@ enum PosterBoardManagement {
         dryRun: Bool,
         log: @escaping @Sendable (String) -> Void
     ) async -> KernelRepairOutcome {
-        guard let store = await kernelStore(log: log) else {
+        guard let store = await locatedStore(log: log) else {
             return KernelRepairOutcome(title: "清理没跑成",
-                                       message: "内核探针没有通过，商店路径拿不到。原因看日志里 [管理页内核] 开头的行。",
+                                       message: "读不到商店：17/18 的内核探针没过，26/27 的本机通道也打不开容器。原因看日志里 [管理页商店] 开头的行。",
                                        removed: 0)
         }
+        defer { store.release() }
         let generation = store.structureVersions.sorted(by: >).first ?? 61
         guard let report = KernelDirectStoreRepair.removeOrphanRegistrations(
             store: store.storePath,
