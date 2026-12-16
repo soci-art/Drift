@@ -29,6 +29,7 @@ struct PosterBoardManagerView: View {
     @State private var healthLine: String?
     @State private var selected: Set<String> = []
     @State private var deleting = false
+    @State private var exporting = false
     @State private var confirmDelete = false
     @State private var notice: ManagerNotice?
     @State private var showActivationPrompt = false
@@ -161,14 +162,21 @@ struct PosterBoardManagerView: View {
                     }
                     .disabled(cleaning || loading)
                 }
+                Button {
+                    Task { await exportSelected() }
+                } label: {
+                    Label(exporting ? "正在导出…" : "导出选中的 \(selected.count) 项",
+                          systemImage: "square.and.arrow.up")
+                }
+                .disabled(selected.isEmpty || exporting || deleting || routeLabel == "不可用")
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
                     Label(deleting ? "正在删除…" : "删除选中的 \(selected.count) 项",
                           systemImage: "trash")
                 }
-                .disabled(selected.isEmpty || deleting || routeLabel == "不可用")
-                Text("允许勾选多条，但确认时会逐条列出。没有「全选清空」入口。删了当前正在使用的壁纸时，生效后系统会换回默认壁纸。")
+                .disabled(selected.isEmpty || deleting || exporting || routeLabel == "不可用")
+                Text("允许勾选多条，但确认时会逐条列出。没有「全选清空」入口。删了当前正在使用的壁纸时，生效后系统会换回默认壁纸。导出的文件会存到「文件」App 的 Drift/Exports 文件夹，可以再次导入 Drift。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             }
@@ -408,6 +416,29 @@ struct PosterBoardManagerView: View {
         notice = ManagerNotice(title: outcome.title,
                                message: outcome.message,
                                offersRefresh: false)
+    }
+
+    /// Export the selected store entries as re-importable `.tendies` files.
+    private func exportSelected() async {
+        guard !selected.isEmpty, !exporting, !deleting else { return }
+        exporting = true
+        defer { exporting = false }
+        let targets = selectedEntries
+        do {
+            let result = try await PosterBoardWallpaperExport.export(targets) { line in
+                DriftEngine.shared.log(line)
+            }
+            var message = "已导出 \(result.files.count) 张壁纸到「文件」App → Drift/Exports。\n"
+                + result.files.map { "· \($0.lastPathComponent)" }.joined(separator: "\n")
+            if !result.skipped.isEmpty {
+                message += "\n\n未导出：\n" + result.skipped.joined(separator: "\n")
+            }
+            notice = ManagerNotice(title: "导出完成", message: message, offersRefresh: false)
+        } catch {
+            notice = ManagerNotice(title: "导出没成功",
+                                   message: error.localizedDescription,
+                                   offersRefresh: false)
+        }
     }
 
     private func deleteSelected() async {

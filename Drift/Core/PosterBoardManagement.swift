@@ -111,7 +111,7 @@ enum PosterBoardManagement {
     }
 
     /// Where the shop lives for a tool pass, plus the handle that keeps it open.
-    private struct LocatedStore {
+    struct LocatedStore {
         let containerPath: String
         let storePath: String
         let structureVersions: [Int]
@@ -124,7 +124,7 @@ enum PosterBoardManagement {
     /// container. On 26/27 the same directory is reachable through the
     /// on-device escapes: consume the extension, do exactly the same POSIX and
     /// SQLite work, release it afterwards.
-    private static func locatedStore(
+    static func locatedStore(
         log: @escaping @Sendable (String) -> Void
     ) async -> LocatedStore? {
         if KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion).ready,
