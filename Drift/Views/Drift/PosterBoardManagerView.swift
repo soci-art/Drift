@@ -421,13 +421,11 @@ struct PosterBoardManagerView: View {
         for entry in targets {
             do {
                 if let receipt = receipt(for: entry) {
-                    // #306 (Grace, 2026-11-13): 怎么刷的怎么删 — an
-                    // entry the journal proves is Drift's is deleted
-                    // through the channel that flashed it, never
-                    // rerouted. This is the flow that used to hang
-                    // off Settings' records; it lives here now.
+                    // The receipt supplies the pack name and journal entry;
+                    // deletion itself tries every available channel rather
+                    // than staying pinned to the channel that flashed it.
                     let outcome = try await PosterBoardManagement.delete(
-                        receipt) { line in
+                        receipt, channel: entry.channel) { line in
                         DriftEngine.shared.log(line)
                     }
                     if outcome.channel == .kernel {
