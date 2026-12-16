@@ -363,9 +363,8 @@ enum PosterBoardManagement {
         let packageName: String
         let generation: Int
         let containerPath: String
-        /// `configurations`（已安装）或 `descriptors`（画廊）。本机
-        /// 通道目前只列 descriptors，所以默认值就是它；内核通道会把
-        /// 真实通道带上来，删除时按同一条通道删。
+        /// `configurations`（已安装）或 `descriptors`（画廊）。本机与内核
+        /// 通道会把真实通道带上来，删除时按同一条通道删。
         var channel: String = "descriptors"
     }
 
@@ -574,42 +573,48 @@ enum PosterBoardManagement {
         log: @escaping @Sendable (String) -> Void
     ) async -> (entries: [ManagedEntry], source: String, reason: String?) {
         let escapes = onDeviceEscapes()
+        var onDeviceFailure: String?
         if !escapes.isEmpty {
             var failure: String?
             for escape in escapes {
-            do {
-                let (container, items) = try await PosterBoardLocal.enumerateLocalStore(
-                    escape: escape, log: log)
-                let entries = items.map { item in
-                    ManagedEntry(
-                        id: "\(item.provider)/\(item.uuid)/\(item.generation)",
-                        provider: item.provider,
-                        uuid: item.uuid,
-                        name: item.name,
-                        packageName: item.packageName,
-                        generation: item.generation,
-                        containerPath: container)
+                do {
+                    let (container, items) = try await PosterBoardLocal.enumerateLocalStore(
+                        escape: escape, log: log)
+                    let entries = items.map { item in
+                        ManagedEntry(
+                            id: "\(item.provider)/\(item.uuid)/\(item.generation)/\(item.channel)",
+                            provider: item.provider,
+                            uuid: item.uuid,
+                            name: item.name,
+                            packageName: item.packageName,
+                            generation: item.generation,
+                            containerPath: container,
+                            channel: item.channel)
+                    }
+                    return (entries, escape.channelName, nil)
+                } catch {
+                    let message = error.localizedDescription
+                    failure = message.hasPrefix("这次没找到壁纸商店")
+                        ? message : "\(escape.channelName)商店打不开：\(message)"
+                    log("[管理页] \(escape.channelName) 读取失败：\(message)；换下一条本机通道。")
                 }
-                return (entries, escape.channelName, nil)
-            } catch {
-                let message = error.localizedDescription
-                failure = message.hasPrefix("这次没找到壁纸商店")
-                    ? message : "\(escape.channelName)商店打不开：\(message)"
-                log("[管理页] \(escape.channelName) 读取失败：\(message)；换下一条本机通道。")
             }
-            }
-            return ([], "本机", failure)
+            onDeviceFailure = failure
         }
 
         let kernelPremise = KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion)
         if kernelPremise.inBand && kernelPremise.chipCovered {
             guard let store = await kernelStore(log: log) else {
+                if let onDeviceFailure {
+                    log("[管理页] 内核读取也未能启动；保留本机失败原因。")
+                    return ([], "本机", onDeviceFailure)
+                }
                 return ([], "内核", "内核探针未通过，无法列出商店；请查看管理页日志中的具体失败原因。")
             }
             let items = KernelDirectWriter.enumerateStore(storePath: store.storePath, log: log)
             let entries = items.map { item in
                 ManagedEntry(
-                    id: "\(item.provider)/\(item.uuid)/\(item.generation)",
+                    id: "\(item.provider)/\(item.uuid)/\(item.generation)/\(item.channel)",
                     provider: item.provider,
                     uuid: item.uuid,
                     name: item.name,
@@ -621,6 +626,9 @@ enum PosterBoardManagement {
             return (entries, "内核", nil)
         }
 
+        if let onDeviceFailure {
+            return ([], "本机", onDeviceFailure)
+        }
         return ([], "", "需要本机通道（本机直刷 / Hotd0g直刷）或内核通道可用，才能列出商店里的壁纸。")
     }
 
@@ -638,6 +646,7 @@ enum PosterBoardManagement {
         let collected = DeletionLog(forward: log)
         let log = collected.sink
         let onDeviceList = onDeviceEscapes()
+        var onDeviceDeleteError: Error?
         if !onDeviceList.isEmpty {
             var deleted = false
             var lastError: Error?
@@ -645,7 +654,8 @@ enum PosterBoardManagement {
                 do {
                     try await PosterBoardLocal.deleteManagedDescriptor(
                         provider: entry.provider, uuid: entry.uuid,
-                        generation: entry.generation, escape: escape, log: log)
+                        generation: entry.generation, channel: entry.channel,
+                        escape: escape, log: log)
                     deleted = true
                     break
                 } catch {
@@ -653,27 +663,28 @@ enum PosterBoardManagement {
                     log("管理页删除：\(escape.channelName) 失败（\(error.localizedDescription)），换下一条本机通道")
                 }
             }
-            if !deleted, let lastError {
-                throw lastError
+            if deleted {
+                // #161: no auto-open here any more. The management view prompts
+                // first — keyed to how the wallpaper was flashed — and only acts
+                // when the user taps.
+                ApplyHistory.record(mode: "删除壁纸 · \(entry.name)",
+                                    success: true,
+                                    ios: WorseQueryEscape.processVersion,
+                                    channel: "本机",
+                                    provider: entry.provider,
+                                    verification: "本机删除后：目录已不在商店",
+                                    packName: entry.name,
+                                    logSliceText: collected.text)
+                return (true, "已删除并在本机核验：\(entry.name) 的描述符已不在商店里。", "本机")
             }
-            // #161: no auto-open here any more. The management view prompts
-            // first — keyed to how the wallpaper was flashed — and only acts
-            // when the user taps.
-            ApplyHistory.record(mode: "删除壁纸 · \(entry.name)",
-                                success: true,
-                                ios: WorseQueryEscape.processVersion,
-                                channel: "本机",
-                                provider: entry.provider,
-                                verification: "本机删除后：目录已不在商店",
-                                packName: entry.name,
-                                logSliceText: collected.text)
-            return (true, "已删除并在本机核验：\(entry.name) 的描述符已不在商店里。", "本机")
+            onDeviceDeleteError = lastError
         }
 
         let kernelPremise = KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion)
         if kernelPremise.inBand && kernelPremise.chipCovered {
             guard let store = await kernelStore(log: log) else {
-                throw DriftError("内核探针未通过，无法删除；请查看日志中的具体失败原因。")
+                throw onDeviceDeleteError
+                    ?? DriftError("内核探针未通过，无法删除；请查看日志中的具体失败原因。")
             }
             try KernelDirectWriter.deleteDescriptor(
                 storePath: store.storePath,
@@ -701,7 +712,8 @@ enum PosterBoardManagement {
             return (true, "已删除并核验不在册：\(entry.name) 的描述符已从商店移除。", "内核")
         }
 
-        throw DriftError("删不了：本机和内核两条路现在都走不通。")
+        throw onDeviceDeleteError
+            ?? DriftError("删不了：本机和内核两条路现在都走不通。")
     }
 
     /// Every management deletion lands in the apply history, with the pack,
