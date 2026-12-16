@@ -273,72 +273,89 @@ enum PosterBoardManagement {
         return states
     }
 
-    /// Delete one receipt's descriptor through its own channel's escape.
+    /// Delete one receipt's descriptor, trying every available route.
+    ///
+    /// The receipt only proves which pack wrote the entry; it does not pin
+    /// deletion to that channel. On-device escapes are tried first (本机直刷 /
+    /// Hotd0g直刷), then the kernel route on iOS 17/18. `channel` is the
+    /// store channel the management list actually saw the entry in.
     static func delete(_ receipt: PosterBoardLocalReceipt,
+                       channel: String = "descriptors",
                        log: @escaping @Sendable (String) -> Void) async throws -> PosterBoardDeletionOutcome {
         // #308: the lines this deletion emits become its record's
         // log slice, like a flash run's.
         let collected = DeletionLog(forward: log)
         let log = collected.sink
-        switch receipt.resolvedChannel {
-        case .kernel:
-            guard receipt.generation > 0 else {
-                throw DriftError("内核回执缺少有效结构版本，无法定位描述符。")
-            }
-            guard let store = await kernelStore(log: log) else {
-                throw DriftError("内核探针未通过，无法删除这条回执；请查看日志中的具体原因。")
-            }
-            try KernelDirectWriter.deleteDescriptor(
-                storePath: store.storePath,
-                provider: receipt.extensionID,
-                uuid: receipt.folderName,
-                generation: receipt.generation,
-                log: log
-            )
-            guard !FileManager.default.fileExists(atPath: receipt.path) else {
-                record(receipt, success: false,
-                       verification: "内核删除后核验失败：目录仍在商店",
-                       logSlice: collected.text)
-                throw DriftError("内核删除后仍能看到描述符目录，回执保留。")
-            }
-            PosterBoardLocalReceipts.forget(id: receipt.id)
-            record(receipt, success: true,
-                   verification: "内核删除后：目录已不在商店",
-                   logSlice: collected.text)
-            return PosterBoardDeletionOutcome(
-                confirmed: true,
-                message: "已删除并核验不在册：\(receipt.pack) 的描述符已从商店移除。打开应用切换器，向上轻扫关闭 PosterBoard 后生效。",
-                channel: .kernel)
+        let targetChannel = ["configurations", "descriptors"].contains(channel)
+            ? channel : "descriptors"
+        var lastError: Error?
 
-        case .local, .zeroDay:
-            let escapes = onDeviceEscapes()
-            guard !escapes.isEmpty else {
-                throw DriftError("两条本机通道现在都用不了：本机直刷不在支持范围或没有可用的 App Group，Hotd0g直刷也不在这个系统段内。")
+        for escape in onDeviceEscapes() {
+            do {
+                try await PosterBoardLocal.deleteManagedDescriptor(
+                    provider: receipt.extensionID,
+                    uuid: receipt.folderName,
+                    generation: receipt.generation,
+                    channel: targetChannel,
+                    escape: escape,
+                    log: log)
+                PosterBoardLocalReceipts.forget(id: receipt.id)
+                record(receipt, success: true,
+                       verification: "本机删除后：目录已不在商店",
+                       logSlice: collected.text,
+                       via: escape.receiptChannel)
+                return PosterBoardDeletionOutcome(
+                    confirmed: true,
+                    message: "已删除并在本机核验：\(receipt.pack) 的描述符已不在商店里。打开应用切换器，向上轻扫关闭 PosterBoard 后生效。",
+                    channel: escape.receiptChannel)
+            } catch {
+                lastError = error
+                log("管理页删除：\(escape.channelName) 失败（\(error.localizedDescription)），换下一条通道")
             }
-            var deleted = false
-            var lastError: Error?
-            for escape in escapes {
+        }
+
+        guard receipt.generation > 0 else {
+            throw lastError ?? DriftError("回执缺少有效结构版本，无法定位描述符。")
+        }
+        let kernelPremise = KernelDirectPremise.evaluate(version: WorseQueryEscape.processVersion)
+        if kernelPremise.inBand && kernelPremise.chipCovered {
+            if let store = await kernelStore(log: log) {
                 do {
-                    try await PosterBoardLocal.delete(receipt: receipt, escape: escape, log: log)
-                    deleted = true
-                    break
+                    try KernelDirectWriter.deleteDescriptor(
+                        storePath: store.storePath,
+                        provider: receipt.extensionID,
+                        uuid: receipt.folderName,
+                        generation: receipt.generation,
+                        channel: targetChannel,
+                        log: log)
+                    let storePath = store.storePath.hasSuffix("/")
+                        ? String(store.storePath.dropLast()) : store.storePath
+                    let path = storePath
+                        + "/\(receipt.generation)/Extensions/\(receipt.extensionID)/\(targetChannel)/\(receipt.folderName)"
+                    guard !FileManager.default.fileExists(atPath: path) else {
+                        record(receipt, success: false,
+                               verification: "内核删除后核验失败：目录仍在商店",
+                               logSlice: collected.text,
+                               via: .kernel)
+                        throw DriftError("内核删除后仍能看到描述符目录，回执保留。")
+                    }
+                    PosterBoardLocalReceipts.forget(id: receipt.id)
+                    record(receipt, success: true,
+                           verification: "内核删除后：目录已不在商店",
+                           logSlice: collected.text,
+                           via: .kernel)
+                    return PosterBoardDeletionOutcome(
+                        confirmed: true,
+                        message: "已删除并核验不在册：\(receipt.pack) 的描述符已从商店移除。打开应用切换器，向上轻扫关闭 PosterBoard 后生效。",
+                        channel: .kernel)
                 } catch {
                     lastError = error
-                    log("管理页删除：\(escape.channelName) 失败（\(error.localizedDescription)），换下一条本机通道")
+                    log("管理页删除：内核 失败（\(error.localizedDescription)）")
                 }
             }
-            guard deleted else {
-                throw lastError ?? DriftError("两条本机通道都没能删除这个描述符。")
-            }
-            record(receipt, success: true,
-                   verification: "本机删除后：目录已不在商店",
-                   logSlice: collected.text)
-            return PosterBoardDeletionOutcome(
-                confirmed: true,
-                message: "已删除并在本机核验：\(receipt.pack) 的描述符已不在商店里。打开应用切换器，向上轻扫关闭 PosterBoard 后生效。",
-                channel: .local)
-
         }
+
+        throw lastError ?? DriftError("本机通道和内核通道都没能删除这个描述符。")
     }
 
     // MARK: - Enumeration-based management (store is the source of truth)
@@ -721,11 +738,13 @@ enum PosterBoardManagement {
     private static func record(_ receipt: PosterBoardLocalReceipt,
                                success: Bool,
                                verification: String,
-                               logSlice: String? = nil) {
+                               logSlice: String? = nil,
+                               via: PosterBoardReceiptChannel? = nil) {
         // #186 red line (Grace, 2026-11-11): a record's system version is
         // always a real value — the tunnel-read device version when there
         // is one, this device's own version otherwise. Never empty:
         // "未知系统" must be impossible, the log package depends on it.
+        let actual = via ?? receipt.resolvedChannel
         let ios = WorseQueryEscape.processVersion
         // #308: the record names the pack file the wallpaper came
         // from, so its export bundle can carry the original pack
@@ -735,7 +754,7 @@ enum PosterBoardManagement {
                             success: success,
                             error: success ? "" : verification,
                             ios: ios,
-                            channel: receipt.resolvedChannel == .kernel ? "内核" : receipt.channelLabel,
+                            channel: actual == .kernel ? "内核" : actual.rawValue,
                             provider: receipt.extensionID,
                             verification: verification,
                             packName: receipt.pack,
