@@ -372,47 +372,60 @@ enum PosterBoardLocal {
 
     /// Enumerate the descriptors currently in the local store, scoped to the
     /// managed providers. Returns the container path plus one row per folder.
+    ///
+    /// Both channels are part of the store: `configurations` holds installed
+    /// wallpapers and `descriptors` holds gallery entries. iOS 18.5 moved
+    /// registered wallpapers into `configurations`; scanning only
+    /// `descriptors` made a non-empty store look empty (the kernel scanner
+    /// already reads both). The channel travels with each row so deletion
+    /// removes the folder from the channel it was listed from.
     static func enumerateLocalStore(
         escape: any StoreEscape = WorseQueryStoreEscape(),
         log: @escaping @Sendable (String) -> Void
     ) async throws -> (container: String,
                       items: [(provider: String, uuid: String, name: String,
-                               packageName: String, generation: Int, path: String)]) {
+                               packageName: String, generation: Int,
+                               channel: String, path: String)]) {
         try await offMainActor {
             let opened = try openContainer(escape: escape, log: log)
             defer { escape.release(opened.handle) }
             let container = opened.path
             let root = container + PosterBoard.storeRoot
             let manager = FileManager.default
-            var items: [(String, String, String, String, Int, String)] = []
+            var items: [(String, String, String, String, Int, String, String)] = []
+            var channelCounts: [String: Int] = [:]
             for generation in generationDirectories(in: root) {
                 let extRoot = root + "/\(generation)/Extensions"
                 guard let providers = try? manager.contentsOfDirectory(atPath: extRoot) else { continue }
                 for provider in providers where PosterBoard.managedProviders.contains(provider) {
-                    let descDir = extRoot + "/\(provider)/descriptors"
-                    guard let uuids = try? manager.contentsOfDirectory(atPath: descDir) else { continue }
-                    for uuid in uuids {
-                        let full = descDir + "/\(uuid)"
-                        var isDir: ObjCBool = false
-                        guard manager.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue else { continue }
-                        var packageName = ""
-                        let versionsDir = full + "/versions"
-                        if let versions = try? manager.contentsOfDirectory(atPath: versionsDir) {
-                            for version in versions {
-                                let contentsDir = versionsDir + "/\(version)/contents"
-                                if let contents = try? manager.contentsOfDirectory(atPath: contentsDir),
-                                   let pkg = contents.first(where: { $0.hasSuffix(".wallpaper") }) {
-                                    packageName = String(pkg.dropLast(".wallpaper".count))
-                                    break
+                    for channel in ["configurations", "descriptors"] {
+                        let channelDir = extRoot + "/\(provider)/\(channel)"
+                        guard let uuids = try? manager.contentsOfDirectory(atPath: channelDir) else { continue }
+                        for uuid in uuids {
+                            let full = channelDir + "/\(uuid)"
+                            var isDir: ObjCBool = false
+                            guard manager.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue else { continue }
+                            var packageName = ""
+                            let versionsDir = full + "/versions"
+                            if let versions = try? manager.contentsOfDirectory(atPath: versionsDir) {
+                                for version in versions {
+                                    let contentsDir = versionsDir + "/\(version)/contents"
+                                    if let contents = try? manager.contentsOfDirectory(atPath: contentsDir),
+                                       let pkg = contents.first(where: { $0.hasSuffix(".wallpaper") }) {
+                                        packageName = String(pkg.dropLast(".wallpaper".count))
+                                        break
+                                    }
                                 }
                             }
+                            let name = packageName.isEmpty ? String(uuid.prefix(8)) : packageName
+                            items.append((provider, uuid, name, packageName, generation, channel, full))
+                            channelCounts[channel, default: 0] += 1
                         }
-                        let name = packageName.isEmpty ? String(uuid.prefix(8)) : packageName
-                        items.append((provider, uuid, name, packageName, generation, full))
                     }
                 }
             }
-            log("本机商店扫描：\(items.count) 个描述符。")
+            log("本机商店扫描：\(items.count) 个条目（configurations \(channelCounts["configurations"] ?? 0)，"
+                + "descriptors \(channelCounts["descriptors"] ?? 0)）。")
             return (container, items)
         }
     }
@@ -422,6 +435,7 @@ enum PosterBoardLocal {
     static func deleteManagedDescriptor(provider: String,
                                         uuid: String,
                                         generation: Int,
+                                        channel: String = "descriptors",
                                         escape: any StoreEscape = WorseQueryStoreEscape(),
                                         log: @escaping @Sendable (String) -> Void) async throws {
         try await offMainActor {
@@ -429,8 +443,9 @@ enum PosterBoardLocal {
             defer { escape.release(opened.handle) }
             let container = opened.path
             let root = container + PosterBoard.storeRoot
-            let path = root + "/\(generation)/Extensions/\(provider)/descriptors/\(uuid)"
-            guard path.hasPrefix(container + "/"),
+            let path = root + "/\(generation)/Extensions/\(provider)/\(channel)/\(uuid)"
+            guard ["configurations", "descriptors"].contains(channel),
+                  path.hasPrefix(container + "/"),
                   path.contains(PosterBoard.storeDirectoryName) else {
                 throw DriftError("路径不在 PosterBoard 的商店目录里，拒绝删除。")
             }
