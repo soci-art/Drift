@@ -36,7 +36,11 @@ enum PosterBoardWallpaperExport {
         defer { store.release() }
 
         let fm = FileManager.default
-        let exports = RecordExport.exportsDirectory
+        // Build into a throwaway export folder. The UI hands these URLs to
+        // the system share sheet; the user decides whether to share them or
+        // choose a destination with “存储到文件”.
+        let exports = fm.temporaryDirectory
+            .appendingPathComponent("DriftWallpaperExport-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: exports, withIntermediateDirectories: true)
         let normalizedStore = store.storePath.hasSuffix("/")
             ? String(store.storePath.dropLast())

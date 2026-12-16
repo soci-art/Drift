@@ -30,6 +30,8 @@ struct PosterBoardManagerView: View {
     @State private var selected: Set<String> = []
     @State private var deleting = false
     @State private var exporting = false
+    @State private var exportShare: ExportShare?
+    @State private var pendingExportNotice: ManagerNotice?
     @State private var confirmDelete = false
     @State private var notice: ManagerNotice?
     @State private var showActivationPrompt = false
@@ -176,7 +178,7 @@ struct PosterBoardManagerView: View {
                           systemImage: "trash")
                 }
                 .disabled(selected.isEmpty || deleting || exporting || routeLabel == "不可用")
-                Text("允许勾选多条，但确认时会逐条列出。没有「全选清空」入口。删了当前正在使用的壁纸时，生效后系统会换回默认壁纸。导出的文件会存到「文件」App 的 Drift/Exports 文件夹，可以再次导入 Drift。")
+                Text("允许勾选多条，但确认时会逐条列出。没有「全选清空」入口。删了当前正在使用的壁纸时，生效后系统会换回默认壁纸。导出后会弹出系统分享菜单，可分享出去，也可选「存储到文件」保存成 .tendies。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             }
@@ -224,6 +226,14 @@ struct PosterBoardManagerView: View {
         .alert(item: $notice) { item in
             Alert(title: Text(item.title), message: Text(item.message),
                   dismissButton: .default(Text("知道了")))
+        }
+        .sheet(item: $exportShare, onDismiss: {
+            if let pending = pendingExportNotice {
+                notice = pending
+                pendingExportNotice = nil
+            }
+        }) { item in
+            FileShareSheet(urls: item.urls)
         }
         // #262 (Grace, 2026-11-12): same bottom-sheet UI as the
         // Settings deletion chain's「删除完成」ask — one look for the
@@ -428,12 +438,13 @@ struct PosterBoardManagerView: View {
             let result = try await PosterBoardWallpaperExport.export(targets) { line in
                 DriftEngine.shared.log(line)
             }
-            var message = "已导出 \(result.files.count) 张壁纸到「文件」App → Drift/Exports。\n"
-                + result.files.map { "· \($0.lastPathComponent)" }.joined(separator: "\n")
             if !result.skipped.isEmpty {
-                message += "\n\n未导出：\n" + result.skipped.joined(separator: "\n")
+                pendingExportNotice = ManagerNotice(
+                    title: "部分壁纸未导出",
+                    message: result.skipped.joined(separator: "\n"),
+                    offersRefresh: false)
             }
-            notice = ManagerNotice(title: "导出完成", message: message, offersRefresh: false)
+            exportShare = ExportShare(urls: result.files)
         } catch {
             notice = ManagerNotice(title: "导出没成功",
                                    message: error.localizedDescription,
@@ -542,6 +553,11 @@ enum ActivationKind {
         case .respring: return "立即注销"
         }
     }
+}
+
+private struct ExportShare: Identifiable {
+    let id = UUID()
+    let urls: [URL]
 }
 
 private struct ManagerNotice: Identifiable {

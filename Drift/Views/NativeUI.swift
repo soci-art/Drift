@@ -280,10 +280,18 @@ struct DriftStaticGlassButtonStyle: ButtonStyle {
 /// because the sheet has to open BY ITSELF once the file exists,
 /// which is the one thing ShareLink cannot do.
 struct FileShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
+
+    init(url: URL) {
+        self.urls = [url]
+    }
+
+    init(urls: [URL]) {
+        self.urls = urls
+    }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
