@@ -172,10 +172,14 @@ struct PosterBoardTendie: Identifiable, Hashable {
         // ends up as the provider it snapshots rather than as `.container`.
         var detected: PosterBoardPosterType?
         var identifierEntry: Entry?
+        var exportMetadataEntry: Entry?
         for entry in archive {
             let path = entry.path
             let lower = path.lowercased()
             if lower.contains("__macosx/") { continue }
+            if lower == "drift-export.json" {
+                exportMetadataEntry = entry
+            }
             if identifierEntry == nil,
                lower.hasSuffix("com.apple.posterkit.provider.descriptor.identifier") {
                 identifierEntry = entry
@@ -243,6 +247,28 @@ struct PosterBoardTendie: Identifiable, Hashable {
                 case 7400...7499:
                     if detected != .container { detected = .collections }
                 case 3000...3999, 9000...9999:
+                    detected = .mercury
+                default:
+                    break
+                }
+            }
+        }
+
+        // Drift's own wallpaper export carries the provider explicitly, so a
+        // re-imported Photos / Mercury descriptor does not fall back to
+        // Collections just because its UUID folder says nothing about its type.
+        if let exportMetadataEntry {
+            var data = Data()
+            _ = try? archive.extract(exportMetadataEntry) { data.append($0) }
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let provider = object["provider"] as? String {
+                switch provider {
+                case "com.apple.WallpaperKit.CollectionsPoster",
+                     "com.apple.Posters.CollectionsPosterApp":
+                    detected = .collections
+                case "com.apple.PhotosUIPrivate.PhotosPosterProvider":
+                    detected = .suggestedPhotos
+                case "com.apple.MercuryPoster":
                     detected = .mercury
                 default:
                     break
