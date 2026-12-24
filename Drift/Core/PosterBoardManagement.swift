@@ -383,6 +383,8 @@ enum PosterBoardManagement {
         /// `configurations`（已安装）或 `descriptors`（画廊）。本机与内核
         /// 通道会把真实通道带上来，删除时按同一条通道删。
         var channel: String = "descriptors"
+        /// 商店目录里这条壁纸出现的时间（目录创建时间；Drift 刷入时页面优先用回执时间）。
+        var appearedAt: Date? = nil
     }
 
     /// Load the descriptors currently in the store, choosing the source by
@@ -606,7 +608,8 @@ enum PosterBoardManagement {
                             packageName: item.packageName,
                             generation: item.generation,
                             containerPath: container,
-                            channel: item.channel)
+                            channel: item.channel,
+                            appearedAt: item.appearedAt)
                     }
                     return (entries, escape.channelName, nil)
                 } catch {
@@ -638,7 +641,8 @@ enum PosterBoardManagement {
                     packageName: item.packageName,
                     generation: item.generation,
                     containerPath: store.containerPath,
-                    channel: item.channel)
+                    channel: item.channel,
+                    appearedAt: item.appearedAt)
             }
             return (entries, "内核", nil)
         }
