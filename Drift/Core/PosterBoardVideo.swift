@@ -789,9 +789,12 @@ enum PosterBoardVideo {
         }
         let fps = try await framesPerSecond(of: track)
         let estimate = max(1, Int((seconds * fps).rounded()))
-        let count = min(stateLimit, max(2, estimate))
-        log("  → state sync: ~\(estimate) frame(s) at \(String(format: "%.2f", fps)) fps, "
-            + "sampling \(count) time point(s)")
+        // Use the full stack budget for short clips too: a short 30 fps source
+        // should not leave the interactive unlock animation with only 30 layers.
+        let target = max(2, Int((seconds * Double(stateLimit)).rounded()))
+        let count = min(stateLimit, max(2, max(estimate, target)))
+        log("  → state sync: ~\(estimate) source frame(s) at \(String(format: "%.2f", fps)) fps, "
+            + "sampling \(count) time point(s) (target \(stateLimit))")
 
         let document = Self.videoDocument(for: metrics, orientation: orientation)
         let docWidth = document.width
@@ -853,10 +856,11 @@ enum PosterBoardVideo {
         for index in 0..<count {
             let fraction = Double(index) / Double(max(1, count - 1))
             let sampled = min(max(0, seconds * fraction), max(0, seconds - 0.001))
-            let time = CMTime(seconds: sampled, preferredTimescale: 600)
             let image: CGImage
             do {
-                image = try await generator.image(at: time).image
+                image = try await interpolatedStateFrame(
+                    generator: generator, sampled: sampled,
+                    sourceFPS: fps, duration: seconds)
             } catch {
                 throw DriftError("状态同步取第 \(index + 1)/\(count) 帧失败："
                     + error.localizedDescription)
@@ -2134,6 +2138,48 @@ enum PosterBoardVideo {
             throw DriftError("解码后的某一帧无法编码为 JPEG。")
         }
         return data
+    }
+
+    /// Blend the neighbouring source frames when the state stack asks for
+    /// more time points than the clip has real frames. The extra layers then
+    /// become real temporal steps instead of repeated images.
+    private static func interpolatedStateFrame(generator: AVAssetImageGenerator,
+                                               sampled: Double,
+                                               sourceFPS: Double,
+                                               duration: Double) async throws -> CGImage {
+        let frameDuration = 1.0 / max(1.0, sourceFPS)
+        let position = max(0, sampled) / frameDuration
+        let lowerIndex = floor(position)
+        let fraction = position - lowerIndex
+        let lowerTime = min(max(0, lowerIndex * frameDuration), max(0, duration - 0.001))
+        let first = try await generator.image(
+            at: CMTime(seconds: lowerTime, preferredTimescale: 600)).image
+        guard fraction > 0.001 else { return first }
+        let upperTime = min(duration, (lowerIndex + 1) * frameDuration)
+        guard upperTime > lowerTime + 0.0005 else { return first }
+        let second = try await generator.image(
+            at: CMTime(seconds: min(upperTime, max(0, duration - 0.001)),
+                       preferredTimescale: 600)).image
+        return blended(first, second, fraction: fraction)
+    }
+
+    private static func blended(_ first: CGImage, _ second: CGImage,
+                                fraction: Double) -> CGImage {
+        guard first.width == second.width, first.height == second.height else { return first }
+        let width = first.width
+        let height = first.height
+        guard let context = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: first.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return first }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        context.interpolationQuality = .high
+        context.draw(first, in: rect)
+        context.setAlpha(CGFloat(max(0, min(1, fraction))))
+        context.draw(second, in: rect)
+        return context.makeImage() ?? first
     }
 
     /// `nominalFrameRate`, with the two fallbacks a track can need.
