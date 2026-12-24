@@ -385,14 +385,15 @@ enum PosterBoardLocal {
     ) async throws -> (container: String,
                       items: [(provider: String, uuid: String, name: String,
                                packageName: String, generation: Int,
-                               channel: String, path: String)]) {
+                               channel: String, path: String,
+                               appearedAt: Date?)]) {
         try await offMainActor {
             let opened = try openContainer(escape: escape, log: log)
             defer { escape.release(opened.handle) }
             let container = opened.path
             let root = container + PosterBoard.storeRoot
             let manager = FileManager.default
-            var items: [(String, String, String, String, Int, String, String)] = []
+            var items: [(String, String, String, String, Int, String, String, Date?)] = []
             var channelCounts: [String: Int] = [:]
             for generation in generationDirectories(in: root) {
                 let extRoot = root + "/\(generation)/Extensions"
@@ -418,7 +419,11 @@ enum PosterBoardLocal {
                                 }
                             }
                             let name = packageName.isEmpty ? String(uuid.prefix(8)) : packageName
-                            items.append((provider, uuid, name, packageName, generation, channel, full))
+                            let attributes = try? manager.attributesOfItem(atPath: full)
+                            let appearedAt = (attributes?[.creationDate] as? Date)
+                                ?? (attributes?[.modificationDate] as? Date)
+                            items.append((provider, uuid, name, packageName, generation,
+                                          channel, full, appearedAt))
                             channelCounts[channel, default: 0] += 1
                         }
                     }

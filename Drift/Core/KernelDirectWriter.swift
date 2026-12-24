@@ -574,6 +574,8 @@ enum KernelDirectWriter {
         let generation: Int
         /// `configurations`（已安装的壁纸）或 `descriptors`（画廊条目）。
         let channel: String
+        /// 这个壁纸目录出现在商店里的时间（目录创建时间，取不到时用修改时间）。
+        let appearedAt: Date?
     }
 
     /// 商店里壁纸出现的两条通道，扫描和删除都必须同时认。
@@ -651,13 +653,17 @@ enum KernelDirectWriter {
                             }
                         }
                         let name = packageName.isEmpty ? String(uuid.prefix(8)) : packageName
+                        let attributes = try? manager.attributesOfItem(atPath: entryPath)
+                        let appearedAt = (attributes?[.creationDate] as? Date)
+                            ?? (attributes?[.modificationDate] as? Date)
                         entries.append(StoreEntry(
                             provider: provider,
                             uuid: uuid,
                             name: name,
                             packageName: packageName,
                             generation: generation,
-                            channel: channel
+                            channel: channel,
+                            appearedAt: appearedAt
                         ))
                     }
                 }

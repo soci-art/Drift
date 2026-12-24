@@ -301,6 +301,10 @@ struct PosterBoardManagerView: View {
                 if !entry.packageName.isEmpty {
                     Text("包名：\(entry.packageName)").font(.caption2).foregroundStyle(.secondary)
                 }
+                if let appearedAt = appearedTime(for: entry) {
+                    Text("出现时间：\(Self.appearedDateFormatter.string(from: appearedAt))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 packChip(for: entry)
             }
             Spacer()
@@ -314,6 +318,23 @@ struct PosterBoardManagerView: View {
         // toggles it.
         .contentShape(Rectangle())
         .onTapGesture { toggleSelection(entry) }
+    }
+
+    private static let appearedDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    /// Drift's receipt is the most exact time; entries written by other apps
+    /// fall back to the descriptor directory's creation/modification date.
+    private func appearedTime(for entry: PosterBoardManagement.ManagedEntry) -> Date? {
+        if let receipt = receipt(for: entry) {
+            let formatter = ISO8601DateFormatter()
+            if let date = formatter.date(from: receipt.date) { return date }
+        }
+        return entry.appearedAt
     }
 
     /// The receipt that proves Drift flashed this entry, if any
