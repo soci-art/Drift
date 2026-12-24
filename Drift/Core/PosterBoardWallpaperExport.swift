@@ -51,9 +51,20 @@ enum PosterBoardWallpaperExport {
         var totalBytes: Int64 = 0
 
         for entry in entries {
-            let source = normalizedStore
+            var sourceChannel = entry.channel
+            var source = normalizedStore
                 + "/\(entry.generation)/Extensions/\(entry.provider)/\(entry.channel)/\(entry.uuid)"
             var isDirectory: ObjCBool = false
+            if entry.channel == "configurations" {
+                let gallery = normalizedStore
+                    + "/\(entry.generation)/Extensions/\(entry.provider)/descriptors/\(entry.uuid)"
+                if fm.fileExists(atPath: gallery, isDirectory: &isDirectory),
+                   isDirectory.boolValue {
+                    source = gallery
+                    sourceChannel = "descriptors"
+                    log("[导出壁纸] \(entry.name)：优先使用画廊描述符，不用 configurations 运行态副本")
+                }
+            }
             guard fm.fileExists(atPath: source, isDirectory: &isDirectory),
                   isDirectory.boolValue else {
                 skipped.append("\(entry.name)：商店目录里已经找不到这个描述符")
@@ -64,6 +75,7 @@ enum PosterBoardWallpaperExport {
             do {
                 let destination = uniqueDestination(named: entry.name, in: exports)
                 let bytes = try buildPack(entry: entry, source: source,
+                                          sourceChannel: sourceChannel,
                                           destination: destination, log: log)
                 files.append(destination)
                 totalBytes += bytes
@@ -82,6 +94,7 @@ enum PosterBoardWallpaperExport {
 
     private static func buildPack(entry: PosterBoardManagement.ManagedEntry,
                                   source: String,
+                                  sourceChannel: String,
                                   destination: URL,
                                   log: @escaping @Sendable (String) -> Void) throws -> Int64 {
         let fm = FileManager.default
@@ -96,11 +109,29 @@ enum PosterBoardWallpaperExport {
 
             var directories: [(relative: String, url: URL)] = []
             var files: [(relative: String, url: URL)] = []
+            let versions = (try? fm.contentsOfDirectory(atPath: source + "/versions")) ?? []
+            let contents0 = ((try? fm.contentsOfDirectory(
+                atPath: source + "/versions/0/contents")) ?? [])
+            let remapV0 = !versions.contains("1")
+                && contents0.contains(where: { $0.hasSuffix(".wallpaper") })
             if let enumerator = fm.enumerator(at: URL(fileURLWithPath: source, isDirectory: true),
                                               includingPropertiesForKeys: [.isDirectoryKey]) {
                 for case let url as URL in enumerator {
-                    let relative = String(url.path.dropFirst(source.count + 1))
+                    var relative = String(url.path.dropFirst(source.count + 1))
                     guard !relative.isEmpty else { continue }
+                    let lower = relative.lowercased()
+                    let leaf = url.lastPathComponent
+                    if lower.contains("__macosx/") || leaf == ".DS_Store"
+                        || leaf.hasPrefix("._") || lower.hasSuffix(".atx") {
+                        continue
+                    }
+                    if remapV0 {
+                        if relative == "versions/0" {
+                            relative = "versions/1"
+                        } else if relative.hasPrefix("versions/0/") {
+                            relative = "versions/1/" + String(relative.dropFirst("versions/0/".count))
+                        }
+                    }
                     let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
                     if isDirectory {
                         directories.append((relative, url))
@@ -118,13 +149,29 @@ enum PosterBoardWallpaperExport {
                 try archive.addEntry(with: rootName + file.relative, fileURL: file.url)
             }
 
+            if !fm.fileExists(atPath: source + "/com.apple.posterkit.role.identifier") {
+                let role = Data("PRPosterRoleLockScreen".utf8)
+                try archive.addEntry(with: rootName + "com.apple.posterkit.role.identifier",
+                                     type: .file, uncompressedSize: Int64(role.count)) { position, size in
+                    role.subdata(in: Int(position)..<(Int(position) + size))
+                }
+            }
+            if !fm.fileExists(atPath: source + "/com.apple.posterkit.provider.descriptor.identifier"),
+               let identifier = descriptorIdentifier(in: source) {
+                let data = Data(identifier.utf8)
+                try archive.addEntry(with: rootName + "com.apple.posterkit.provider.descriptor.identifier",
+                                     type: .file, uncompressedSize: Int64(data.count)) { position, size in
+                    data.subdata(in: Int(position)..<(Int(position) + size))
+                }
+            }
+
             let metadata = Metadata(
                 schema: 1,
                 name: entry.name,
                 provider: entry.provider,
                 uuid: entry.uuid,
                 generation: entry.generation,
-                channel: entry.channel,
+                channel: sourceChannel,
                 exportedAt: ISO8601DateFormatter().string(from: Date())
             )
             let encoder = JSONEncoder()
@@ -146,6 +193,35 @@ enum PosterBoardWallpaperExport {
             try? fm.removeItem(at: temp)
             throw error
         }
+    }
+
+    private static func descriptorIdentifier(in source: String) -> String? {
+        let fm = FileManager.default
+        let versionsPath = source + "/versions"
+        let versions = ((try? fm.contentsOfDirectory(atPath: versionsPath)) ?? []).sorted()
+        for version in versions {
+            let contents = versionsPath + "/" + version + "/contents"
+            let entries = (try? fm.contentsOfDirectory(atPath: contents)) ?? []
+            for name in entries where name.hasSuffix(".wallpaper") {
+                let plist = contents + "/" + name + "/Wallpaper.plist"
+                if let data = fm.contents(atPath: plist),
+                   let object = try? PropertyListSerialization.propertyList(
+                       from: data, options: [], format: nil) as? [String: Any],
+                   let raw = object["identifier"] {
+                    if let number = raw as? NSNumber { return number.stringValue }
+                    if let text = raw as? String, !text.isEmpty { return text }
+                }
+            }
+            let userInfo = contents + "/com.apple.posterkit.provider.contents.userInfo"
+            if let data = fm.contents(atPath: userInfo),
+               let object = try? PropertyListSerialization.propertyList(
+                   from: data, options: [], format: nil) as? [String: Any],
+               let raw = object["wallpaperRepresentingIdentifier"] {
+                if let number = raw as? NSNumber { return number.stringValue }
+                if let text = raw as? String, !text.isEmpty { return text }
+            }
+        }
+        return nil
     }
 
     private static func uniqueDestination(named name: String, in directory: URL) -> URL {
